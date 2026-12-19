@@ -179,12 +179,34 @@ def snapshot():
                 "fails": cfg["fails"], "pfad": DATA_DIR}
 
 
-def add_device(ip, name=""):
-    ip = str(ipaddress.ip_address(ip.strip()))
+def expand_ips(text):
+    """Mehrere IPs: getrennt durch Komma/Leerzeichen/Zeilen, Bereiche 192.168.1.10-20,
+    oder Netze 192.168.1.0/28."""
+    out = []
+    for tok in re.split(r"[\s,;]+", text.strip()):
+        if not tok:
+            continue
+        m = re.fullmatch(r"(\d+\.\d+\.\d+\.)(\d+)-(\d+)", tok)
+        if m:
+            a, b = int(m.group(2)), int(m.group(3))
+            out += [m.group(1) + str(i) for i in range(a, b + 1)]
+        elif "/" in tok:
+            out += [str(h) for h in ipaddress.ip_network(tok, strict=False).hosts()]
+        else:
+            out.append(tok)
+    ips = [str(ipaddress.ip_address(x)) for x in out]
+    if len(ips) > 1024:
+        raise ValueError("Zu viele Adressen (max. 1024)")
+    return list(dict.fromkeys(ips))
+
+
+def add_device(text, name=""):
+    ips = expand_ips(text)
     with LOCK:
-        if any(d["ip"] == ip for d in cfg["devices"]):
-            return
-        cfg["devices"].append({"ip": ip, "name": name.strip()[:60]})
+        have = {d["ip"] for d in cfg["devices"]}
+        for ip in ips:
+            if ip not in have:
+                cfg["devices"].append({"ip": ip, "name": name.strip()[:60] if len(ips) == 1 else ""})
         save_cfg()
 
 
@@ -212,7 +234,7 @@ pre{white-space:pre-wrap;font-size:12px;background:#0d1218;padding:8px;border-ra
 <button class="s" onclick="fetch('/api/shutdown',{method:'POST'}).then(()=>document.body.innerHTML='<p style=padding:30px>Programm beendet.</p>')">Beenden</button></header>
 <main>
 <div class="card"><div class="row">
-<input id="ip" placeholder="IP-Adresse" style="width:170px"><input id="nm" placeholder="Name (optional)" style="width:200px">
+<input id="ip" placeholder="IP, mehrere (Komma) oder Bereich 192.168.178.10-30" style="width:330px"><input id="nm" placeholder="Name (optional)" style="width:200px">
 <button onclick="add()">Hinzufügen</button>
 <button class="s" onclick="sweep()">Netz durchsuchen</button><input id="net" value="192.168.178.0/24" style="width:160px">
 <span class="mu" style="margin-left:auto">Prüfung alle</span>
