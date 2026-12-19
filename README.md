@@ -18,6 +18,10 @@ python geraet_auslesen.py # nur Auslesen (Port 8765)
 ```
 oder `start.bat`.
 
+## Installation (Startmenü)
+`IP-Monitor-Setup.exe` (Actions-Artifact bzw. Release) installiert ohne Adminrechte nach `%LOCALAPPDATA%\Programs\IP-Monitor`, legt einen Eintrag **IP Monitor** im Startmenü an (Suche: „IP Monitor"), optional Desktop-Verknüpfung und Autostart. Deinstallation über *Einstellungen → Apps* oder Startmenü.
+Start über das Startmenü öffnet immer die Oberfläche im Browser; läuft das Programm schon im Hintergrund, wird nur der Browser geöffnet. Beenden: Schaltfläche *Beenden* oben rechts.
+
 ## EXE
 - **Automatisch:** GitHub → *Actions* → „IP-Monitor.exe bauen“ → Artifact `IP-Monitor`. Bei einem Tag `v1.0` entsteht zusätzlich ein Release mit der EXE.
 - **Lokal:** `EXE_bauen.bat` (Python nötig) → `dist\IP-Monitor.exe`

@@ -20,13 +20,21 @@ jobs:
       - name: PyInstaller installieren und EXE bauen
         run: |
           python -m pip install --upgrade pyinstaller
-          python -m PyInstaller --onefile --noconsole --name IP-Monitor --clean ip_monitor.py
+          python -m PyInstaller --onefile --noconsole --name IP-Monitor --icon icon.ico --clean ip_monitor.py
+      - name: Installer bauen (Inno Setup)
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
       - uses: actions/upload-artifact@v4
         with:
           name: IP-Monitor
-          path: dist/IP-Monitor.exe
+          path: |
+            dist/IP-Monitor.exe
+            dist/IP-Monitor-Setup.exe
       - name: Release (nur bei Tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/IP-Monitor.exe
+          files: |
+            dist/IP-Monitor.exe
+            dist/IP-Monitor-Setup.exe
