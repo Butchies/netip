@@ -31,10 +31,12 @@ jobs:
           path: |
             dist/IP-Monitor.exe
             dist/IP-Monitor-Setup.exe
-      - name: Release (nur bei Tag v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Release anlegen (mit EXE und Installer)
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          name: IP Monitor ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('1.0.{0}', github.run_number) }}
+          body: "IP-Monitor-Setup.exe herunterladen und starten – installiert alles inklusive Startmenü-Eintrag. IP-Monitor.exe läuft auch ohne Installation."
           files: |
             dist/IP-Monitor.exe
             dist/IP-Monitor-Setup.exe
