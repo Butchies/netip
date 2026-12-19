@@ -444,7 +444,8 @@ HOST_TIPPS = [
 
 def typ_tipp(res):
     ports = {p["port"] for p in res.get("ports", [])}
-    txt = " ".join([res.get("hostname") or "", " ".join(res.get("server", [])),
+    hn = re.sub(r"\.(fritz\.box|local|lan|home|localdomain)$", "", (res.get("hostname") or ""), flags=re.I)
+    txt = " ".join([hn, " ".join(res.get("server", [])),
                     json.dumps(res.get("upnp", []), ensure_ascii=False),
                     json.dumps(res.get("snmp") or {}, ensure_ascii=False),
                     res.get("hersteller") or ""]).lower()
@@ -453,7 +454,7 @@ def typ_tipp(res):
     for pat, tip in VENDOR_TIPPS:
         if ven and re.search(pat, ven) and tip not in t:
             t.append(tip)
-    host = (res.get("hostname") or "").lower()
+    host = hn.lower()
     for pat, tip in HOST_TIPPS:
         if host and re.search(pat, host) and not any(tip.split(" ")[0] == x.split(" ")[0] for x in t):
             t.append(tip)
@@ -461,7 +462,7 @@ def typ_tipp(res):
         t.append("Drucker")
     if 554 in ports or 8554 in ports or "camera" in txt or "kamera" in txt:
         t.append("Kamera / Videostream")
-    if ports & {135, 139, 445, 3389} and res.get("os_tipp", "").startswith("Windows"):
+    if ports & {135, 139, 445, 3389} and res.get("os_tipp", "").startswith("Windows") and not any(x.startswith("Windows") for x in t):
         t.append("Windows-PC")
     elif 445 in ports and 22 in ports:
         t.append("NAS / Linux-Server")
