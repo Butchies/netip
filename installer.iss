@@ -34,6 +34,7 @@ Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"
+Name: "{autoprograms}\IP Monitor Mini"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--mini"
 Name: "{autoprograms}\IP Monitor deinstallieren"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Tasks: desktopicon
 Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--no-browser"; Tasks: autostart

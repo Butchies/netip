@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 import geraet_auslesen as ga
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 HOST, PORT = "127.0.0.1", 8766
 DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
                         "IP-Monitor" if os.environ.get("APPDATA") else ".ip-monitor")
@@ -46,6 +46,8 @@ def fmt(ts):
 def load():
     global log
     load_hist()
+    load_reg()
+    load_vendors()
     try:
         with open(CFG, encoding="utf-8") as f:
             cfg.update(json.load(f))
@@ -65,6 +67,14 @@ def save_cfg():
 
 def add_log(ip, name, event, note=""):
     row = [fmt(time.time()), ip, name, event, note]
+    if TRAY["icon"] is not None and len(NOTIFY) < 20 and note != "Start der Überwachung":
+        wer = (name or "(ohne Namen)") + " (" + ip + ")"
+        if event == "AUS":
+            NOTIFY.append(("Gerät offline", wer))
+        elif event == "EIN" and note.startswith("war aus"):
+            NOTIFY.append(("Gerät wieder online", wer))
+        elif event == "NEU":
+            NOTIFY.append(("Neues Gerät im Netz", wer))
     log.append(row)
     del log[:-3000]
     try:
@@ -150,7 +160,11 @@ def run_check(d):
                 add_log(ip, device_name(d), "AUS", "Start der Überwachung" if first else dur)
     if ip not in ip_name_cache:
         try:
-            ip_name_cache[ip] = (ga.get_hostname(ip) or "").split(".")[0]
+            host = (ga.get_hostname(ip) or "").split(".")[0]
+            mac = ga.get_mac(ip) or ""
+            if mac and ga.meaningless_host(host) and mac not in ga._vendor_cache and not int(mac[1], 16) & 2:
+                ga.mac_vendor(mac)
+            ip_name_cache[ip] = best_name(mac, host)
         except Exception:
             ip_name_cache[ip] = ""
 
@@ -260,6 +274,58 @@ def arp_table():
     return res
 
 
+VENDORF = os.path.join(DATA_DIR, "hersteller.json")
+VQ = {"busy": False}
+
+
+def load_vendors():
+    try:
+        with open(VENDORF, encoding="utf-8") as f:
+            for k, v in json.load(f).items():
+                if v:
+                    ga._vendor_cache[k] = v
+    except Exception:
+        pass
+
+
+def best_name(mac, host):
+    ven = ga._vendor_cache.get(mac, "") if mac else ""
+    n = ga.friendly_name(host, ven)
+    return n or host or ""
+
+
+def vendor_worker(macs):
+    """Hersteller im Hintergrund nachschlagen (Online-Dienst erlaubt ca. 1 Anfrage/Sekunde) und Namen verbessern."""
+    if VQ["busy"]:
+        return
+    VQ["busy"] = True
+    try:
+        neu = False
+        for mac in macs:
+            if STOP.is_set():
+                break
+            if mac in ga._vendor_cache or int(mac[1], 16) & 2:       # bekannt oder zufaellige (private) MAC
+                continue
+            if ga.mac_vendor(mac):
+                neu = True
+            STOP.wait(1.2)
+        if neu:
+            try:
+                with open(VENDORF, "w", encoding="utf-8") as f:
+                    json.dump(ga._vendor_cache, f, ensure_ascii=False)
+            except Exception:
+                pass
+            with LOCK:
+                for e in REG["devs"].values():
+                    if e.get("mac") and ga.meaningless_host(e.get("name", "")):
+                        n = best_name(e["mac"], "")
+                        if n and not ga.meaningless_host(n):
+                            e["name"] = n
+                save_reg()
+    finally:
+        VQ["busy"] = False
+
+
 def quick_name(ip):
     try:
         return socket.gethostbyaddr(ip)[0].split(".")[0]
@@ -278,7 +344,7 @@ def my_ip():
         return ""
 
 
-def scan_range(prefix):
+def _scan_range(prefix):
     if not re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})", prefix) or any(int(x) > 255 for x in prefix.split(".")):
         raise ValueError("Bereich wie 192.168.178 angeben")
     t0 = time.time()
@@ -301,9 +367,286 @@ def scan_range(prefix):
     for ip in ips:
         b = ip in occ
         hosts.append({"ip": ip, "n": int(ip.rsplit(".", 1)[1]), "belegt": b, "ping": pings[ip] is not None, "ms": pings[ip],
-                      "mac": arp.get(ip, ""), "name": ("Dieser PC" if ip == me else names.get(ip, "")) if b else "",
+                      "mac": arp.get(ip, ""), "name": ("Dieser PC" if ip == me else best_name(arp.get(ip, ""), names.get(ip, ""))) if b else "",
                       "ueberwacht": ip in have})
+    threading.Thread(target=vendor_worker, args=([h["mac"] for h in hosts if h["belegt"] and h["mac"]],), daemon=True).start()
     return {"prefix": prefix, "hosts": hosts, "belegt": len(occ), "dauer": round(time.time() - t0, 1), "zeit": fmt(time.time())}
+
+
+def scan_range(prefix, register=False):
+    with SCAN_LOCK:
+        res = _scan_range(prefix)
+    if register:
+        reg_update(res["hosts"])
+    return res
+
+
+# ---------------------------------------------------------------- Neue Geraete (erkannte Geraete im Netz)
+KNOWN = os.path.join(DATA_DIR, "bekannt.json")
+REG = {"baseline": False, "t0": 0, "devs": {}}   # devs: key(MAC oder IP) -> {key,ip,mac,name,first,last,neu}
+NOTIFY = []                                      # Meldungen fuer das Symbol neben der Uhr
+SCAN_LOCK = threading.Lock()
+TRAY = {"icon": None, "mini": None}
+
+
+def load_reg():
+    try:
+        with open(KNOWN, encoding="utf-8") as f:
+            REG.update(json.load(f))
+    except Exception:
+        pass
+
+
+def save_reg():
+    try:
+        with open(KNOWN, "w", encoding="utf-8") as f:
+            json.dump(REG, f, indent=1, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def default_prefix():
+    return ".".join(find_gateway().split(".")[:3])
+
+
+def reg_update(hosts):
+    """Der erste Scan ist die Basis (alles bekannt). Was danach neu auftaucht, wird als NEU gemeldet."""
+    now = time.time()
+    neue = []
+    with LOCK:
+        erst = not REG["baseline"]
+        devs = REG["devs"]
+        for h in hosts:
+            if not h["belegt"]:
+                continue
+            key = h["mac"] or h["ip"]
+            if h["mac"] and key not in devs and h["ip"] in devs and not devs[h["ip"]].get("mac"):
+                e = devs.pop(h["ip"])            # Geraet hatte beim ersten Mal noch keine MAC
+                e["key"], e["mac"] = key, h["mac"]
+                devs[key] = e
+            e = devs.get(key)
+            if e is None:
+                e = {"key": key, "ip": h["ip"], "mac": h["mac"], "name": h["name"], "first": now, "last": now,
+                     "neu": not erst}
+                devs[key] = e
+                if not erst:
+                    neue.append(dict(e))
+            else:
+                e["ip"], e["last"] = h["ip"], now
+                if h["name"] and (not e.get("name") or (ga.meaningless_host(e["name"]) and not ga.meaningless_host(h["name"]))):
+                    e["name"] = h["name"]
+        if erst:
+            REG["baseline"], REG["t0"] = True, now
+        save_reg()
+    for e in neue:
+        add_log(e["ip"], e["name"], "NEU", "Neues Gerät im Netz" + (" (MAC " + e["mac"] + ")" if e["mac"] else ""))
+
+
+def neu_list():
+    with LOCK:
+        have = {d["ip"] for d in cfg["devices"]}
+        t0 = REG.get("t0", 0)
+        rows = sorted(REG["devs"].values(), key=lambda e: -e["first"])
+        return [{"key": e["key"], "ip": e["ip"], "mac": e.get("mac", ""), "name": e.get("name", ""),
+                 "zeit": fmt(e["first"]), "zuletzt": fmt(e["last"]), "neu": bool(e.get("neu")),
+                 "erst": e["first"] == t0, "ueberwacht": e["ip"] in have} for e in rows]
+
+
+def neu_ack(key=None):
+    with LOCK:
+        for k, e in REG["devs"].items():
+            if key is None or k == key:
+                e["neu"] = False
+        save_reg()
+
+
+def scan_default():
+    try:
+        scan_range(default_prefix(), register=True)
+    except Exception:
+        pass
+
+
+def discover_loop():
+    STOP.wait(6)
+    while not STOP.is_set():
+        scan_default()
+        STOP.wait(max(60, int(cfg.get("discover", 300))))
+
+
+# ---------------------------------------------------------------- Symbol neben der Uhr + Mini-Fenster
+MINI_W, MINI_H, MINI_TITLE = 380, 640, "IP Monitor Mini"
+
+
+def browser_exe():
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+        if not base:
+            continue
+        for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+            p = os.path.join(base, rel)
+            if os.path.exists(p):
+                return p
+    return None
+
+
+def mini_hwnd():
+    """Handle des offenen Mini-Fensters (nur Windows), sonst None."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    found = []
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, _):
+        if u.IsWindowVisible(h):
+            n = u.GetWindowTextLengthW(h)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(h, buf, n + 1)
+                if buf.value.startswith(MINI_TITLE):
+                    found.append(h)
+        return True
+
+    u.EnumWindows(proc(cb), 0)
+    return found[0] if found else None
+
+
+def place_mini(h):
+    """Fenster unten rechts oberhalb der Taskleiste (neben der Uhr) platzieren und nach vorn holen."""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                               wintypes.UINT]
+    rc = wintypes.RECT()
+    u.SystemParametersInfoW(0x0030, 0, ctypes.byref(rc), 0)          # SPI_GETWORKAREA = ohne Taskleiste
+    try:
+        sc = u.GetDpiForSystem() / 96.0
+    except Exception:
+        sc = 1.0
+    w = min(int(MINI_W * sc), rc.right - rc.left)
+    hh = min(int(MINI_H * sc), rc.bottom - rc.top)
+    x, y = rc.right - w - int(10 * sc), rc.bottom - hh - int(10 * sc)
+    u.ShowWindow(h, 9)                                               # SW_RESTORE
+    u.SetWindowPos(h, 0, x, y, w, hh, 0x0040)                        # SWP_SHOWWINDOW
+    u.SetForegroundWindow(h)
+
+
+def open_mini():
+    url = f"http://{HOST}:{PORT}/mini"
+    h = mini_hwnd()
+    if h:
+        place_mini(h)
+        return
+    exe = browser_exe() if os.name == "nt" else None
+    if not exe:
+        webbrowser.open(url)
+        return
+    prof = os.path.join(DATA_DIR, "mini-profil")
+    try:
+        TRAY["mini"] = subprocess.Popen(
+            [exe, "--app=" + url, f"--window-size={MINI_W},{MINI_H}", "--user-data-dir=" + prof,
+             "--no-first-run", "--no-default-browser-check", "--disable-extensions"], creationflags=0x08000000)
+    except Exception:
+        webbrowser.open(url)
+        return
+
+    def warten_und_platzieren():
+        for _ in range(40):
+            time.sleep(0.25)
+            hw = mini_hwnd()
+            if hw:
+                time.sleep(0.3)
+                place_mini(hw)
+                return
+
+    threading.Thread(target=warten_und_platzieren, daemon=True).start()
+
+
+def tray_summary():
+    with LOCK:
+        sts = [state.get(d["ip"], {}).get("status") for d in cfg["devices"]]
+        neu = sum(1 for e in REG["devs"].values() if e.get("neu"))
+    return sts.count("EIN"), sts.count("AUS"), len(sts), neu
+
+
+def tray_image(col, neu):
+    from PIL import Image, ImageDraw
+    S = 64
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((2, 2, S - 2, S - 2), fill=col)
+    d.ellipse((15, 15, S - 15, S - 15), outline=(255, 255, 255, 255), width=6)
+    d.ellipse((27, 27, S - 27, S - 27), fill=(255, 255, 255, 255))
+    if neu:
+        d.ellipse((34, 0, 64, 30), fill=(59, 76, 202, 255), outline=(255, 255, 255, 255), width=3)
+    return im
+
+
+def tray_loop(icon):
+    t0, last = time.time(), None
+    while not STOP.wait(3):
+        try:
+            up, dn, tot, neu = tray_summary()
+            if (up, dn, tot, neu) != last:
+                col = (217, 58, 67, 255) if dn else ((22, 160, 90, 255) if up else (59, 76, 202, 255))
+                icon.icon = tray_image(col, neu)
+                icon.title = (f"IP Monitor – {up} von {tot} online" if tot else "IP Monitor – keine Geräte") + \
+                             (f", {neu} neu" if neu else "")
+                last = (up, dn, tot, neu)
+            while NOTIFY:
+                titel, text = NOTIFY.pop(0)
+                if time.time() - t0 > 25:
+                    icon.notify(text, titel)
+        except Exception:
+            pass
+
+
+def stop_all():
+    try:
+        save_hist()
+    except Exception:
+        pass
+    STOP.set()
+    ic, p = TRAY.get("icon"), TRAY.get("mini")
+    if ic:
+        try:
+            ic.stop()
+        except Exception:
+            pass
+    if p and p.poll() is None:              # nur das Mini-Fenster, das dieses Programm selbst gestartet hat
+        try:
+            p.terminate()
+        except Exception:
+            pass
+    if SERVER:
+        SERVER.shutdown()
+
+
+def start_tray():
+    try:
+        import pystray
+        url = f"http://{HOST}:{PORT}/"
+        menu = pystray.Menu(
+            pystray.MenuItem("Mini-Fenster öffnen", lambda i, it: open_mini(), default=True),
+            pystray.MenuItem("Große Ansicht im Browser", lambda i, it: webbrowser.open(url)),
+            pystray.MenuItem("Jetzt nach neuen Geräten suchen",
+                             lambda i, it: threading.Thread(target=scan_default, daemon=True).start()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Beenden", lambda i, it: threading.Thread(target=stop_all, daemon=True).start()))
+        icon = pystray.Icon("ip-monitor", tray_image((59, 76, 202, 255), 0), "IP Monitor", menu)
+        TRAY["icon"] = icon
+        try:
+            icon.run_detached()
+        except NotImplementedError:
+            threading.Thread(target=icon.run, daemon=True).start()
+        threading.Thread(target=tray_loop, args=(icon,), daemon=True).start()
+        return True
+    except Exception:
+        TRAY["icon"] = None
+        return False
 
 
 # ---------------------------------------------------------------- Verlauf (Diagramme)
@@ -560,6 +903,10 @@ button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;w
 .cx{display:flex;justify-content:space-between;font-size:12px;color:var(--mu);margin-top:4px}
 .lt th{text-align:left;color:var(--mu);font-weight:600;font-size:13px;padding:8px 10px;border-bottom:2px solid #e1e8f1}.lt td{padding:10px;border-bottom:1px solid #edf1f6;vertical-align:top;font-size:14px}
 .lt .sm{display:block;color:var(--mu);font-size:12px}.lt .go{color:#0a6638;font-weight:700}.lt .no{color:#9b1c24;font-weight:700}
+.nrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:10px 4px;border-top:1px solid #e3eaf3}
+.nrow:first-child{border-top:0}.nb{font-size:12px;font-weight:800;background:var(--ac);color:#fff;border-radius:99px;padding:3px 11px}.nb.old{background:#e3eaf3;color:var(--mu)}
+.nm2{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tag2{font-size:12px;font-weight:700;background:#d4f3e2;color:#0a6638;border-radius:99px;padding:4px 10px}
+@media(max-width:700px){.nrow{grid-template-columns:auto minmax(0,1fr)}.nrow>:nth-child(n+3){grid-column:1/-1}}
 .rgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px}
 .cell{display:flex;flex-direction:column;gap:2px;border:2px solid #bfe8d2;background:#fff;border-radius:12px;padding:9px 11px;cursor:pointer;position:relative;min-height:84px}
 .cell.free{background:#f3f6fb;border-color:transparent;color:var(--mu)}.cell.sel{border-color:var(--ac);background:#eef1fb}.cell.mon{background:#e9f7ef;border-color:#9ad9b8;cursor:default}
@@ -612,6 +959,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <button class="btn" id="rgo" data-act="rgo" style="margin-left:auto;min-height:44px;font-size:15px" disabled>Auswahl überwachen</button></div>
 <div id="rgrid" class="rgrid"><div class="mu">Scan läuft …</div></div>
 <div class="mu" style="font-size:12px;margin-top:8px">.0 (Netzadresse) und .255 (Broadcast) sind reserviert und werden nicht angezeigt. „Belegt“ = antwortet auf Ping oder steht im ARP-Cache (auch Geräte, die Ping sperren).</div></section>
+
+<section class="card" id="newcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div><h2>Neue Geräte <span id="ncnt" class="pill" style="background:#e8ecfb;color:var(--ac)" hidden></span></h2><div class="mu" style="font-size:13px">Das Programm sucht alle 5 Minuten im Netz. Alles, was nach dem ersten Scan neu auftaucht, bleibt hier stehen, bis du es mit „Gesehen“ bestätigst.</div></div>
+<div class="row" style="gap:8px"><span id="nflt" class="row" style="gap:6px"></span><button class="btn2" data-act="nackall">Alle als bekannt markieren</button></div></div>
+<div id="nlist"></div></section>
 
 <section class="card" id="lastcard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Zuletzt online / offline</h2>
 <div class="row" style="gap:8px"><label for="lsort" class="mu" style="font-size:14px">Sortieren</label><select id="lsort" class="in" style="width:auto;padding:8px 12px;font-size:14px"><option value="status">Offline zuerst</option><option value="on">Zuletzt online</option><option value="off">Zuletzt offline</option><option value="name">Name</option></select></div></div>
@@ -666,7 +1017,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <div class="card" role="dialog" aria-modal="true" aria-label="Protokoll" style="width:min(1040px,100%);display:flex;flex-direction:column;gap:14px">
 <div class="row" style="justify-content:space-between"><h2>Protokoll</h2><button class="btn2" data-act="lvclose">Schließen</button></div>
 <div class="row" style="gap:10px"><select id="lvdev" class="in" style="width:auto;padding:9px 12px;font-size:14px" aria-label="Gerät"></select>
-<select id="lvev" class="in" style="width:auto;padding:9px 12px;font-size:14px" aria-label="Ereignis"><option value="">Alle Ereignisse</option><option>EIN</option><option>AUS</option></select>
+<select id="lvev" class="in" style="width:auto;padding:9px 12px;font-size:14px" aria-label="Ereignis"><option value="">Alle Ereignisse</option><option>EIN</option><option>AUS</option><option>NEU</option></select>
 <input id="lvq" class="in" style="flex:1 1 200px;width:auto;padding:9px 12px;font-size:14px" placeholder="Suchen (Name, IP, Datum, Hinweis)">
 <a class="lnk" href="/api/log.csv">CSV</a><button class="lnk red" data-act="clear">leeren</button></div>
 <div class="mu" id="lvcount" style="font-size:13px"></div><div id="lvlist" style="display:flex;flex-direction:column;gap:6px"></div></div></div>
@@ -704,7 +1055,7 @@ function render(){
   <div><div style="font-weight:800;font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</div><div class="mono mu" style="font-size:14px">${esc(d.ip)}</div></div>
   <div class="sp">${h}</div><div class="row mu" style="justify-content:space-between;font-size:14px"><span>${esc(d.dauer)}</span><span>${d.ms!=null?d.ms+' ms':'—'}</span><span>${d.verf!=null?d.verf+' %':'—'}</span></div>
   <div class="row" style="gap:2px"><button class="lnk" data-act="info" data-ip="${esc(d.ip)}">auslesen</button><button class="lnk" data-act="chart" data-ip="${esc(d.ip)}">Verlauf</button><button class="lnk" data-act="ren" data-ip="${esc(d.ip)}" data-n="${esc(d.name)}">umbenennen</button></div></article>`}).join(''):'<div class="card mu">Noch keine IP – oben eintragen oder im Netz scannen.</div>';
- const logRow=l=>`<button class="logc" data-act="openlog" data-ip="${esc(l[1])}"><div class="row" style="gap:8px"><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'}">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span></div><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`;
+ const logRow=l=>`<button class="logc" data-act="openlog" data-ip="${esc(l[1])}"><div class="row" style="gap:8px"><b style="color:${evc(l[3])}">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span></div><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`;
  $('#logB').innerHTML=S.log.slice(0,8).map(logRow).join('')||'<span class="mu">Noch keine Ereignisse.</span>';$('#pf').textContent='gespeichert in '+S.pfad;
  // Netzkarte
  const M=D.slice(0,14),n=M.length;let ln='',nd='';
@@ -714,7 +1065,7 @@ function render(){
  $('#map').innerHTML=ln+'<div class="hub">Router</div>'+nd+(D.length>14?`<div class="mu" style="position:absolute;right:0;bottom:0;font-size:13px">+${D.length-14} weitere (siehe Karten)</div>`:'');
  const ms=D.filter(d=>d.ms!=null),avg=ms.length?Math.round(ms.reduce((a,d)=>a+d.ms,0)/ms.length):0,vs=D.filter(d=>d.verf!=null),av=vs.length?(vs.reduce((a,d)=>a+d.verf,0)/vs.length).toFixed(1):'0.0';
  $('#stats').innerHTML=[[up,'EIN','#0a6638'],[dn,'AUS','#9b1c24'],[avg+' ms','Ø Antwortzeit',''],[av+' %','Verfügbarkeit','']].map(s=>`<div class="stat"><div style="color:${s[2]}">${s[0]}</div><div class="mu" style="font-size:13px;font-weight:400">${s[1]}</div></div>`).join('');
- $('#term').innerHTML='<div class="mu">protokoll.csv</div>'+S.log.slice(0,7).map(l=>`<button class="tline" data-act="openlog" data-ip="${esc(l[1])}"><span class="mu">${esc(l[0].slice(11))}</span><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'}">${esc(l[3])}</b><span>${esc(l[2]||l[1])}</span><span class="mu">${esc(l[4])}</span></button>`).join('')+'<div class="row" style="gap:6px"><span style="color:var(--ac)">$</span><span class="cur"></span></div>'}
+ $('#term').innerHTML='<div class="mu">protokoll.csv</div>'+S.log.slice(0,7).map(l=>`<button class="tline" data-act="openlog" data-ip="${esc(l[1])}"><span class="mu">${esc(l[0].slice(11))}</span><b style="color:${evc(l[3])}">${esc(l[3])}</b><span>${esc(l[2]||l[1])}</span><span class="mu">${esc(l[4])}</span></button>`).join('')+'<div class="row" style="gap:6px"><span style="color:var(--ac)">$</span><span class="cur"></span></div>'}
 function mb(v){const m=v*8/1e6;return (m>=100?m.toFixed(0):m>=10?m.toFixed(1):m.toFixed(2))+' Mbit/s'}
 function vol(b){return b>=1e9?(b/1e9).toFixed(2)+' GB':(b/1e6).toFixed(1)+' MB'}
 function bars(a,cls){const w=a.slice(-40),mx=Math.max(1,...w);return '<div class="tc '+cls+'">'+w.map(v=>`<i style="height:${Math.max(2,Math.round(40*v/mx))}px"></i>`).join('')+'</div>'}
@@ -748,7 +1099,7 @@ $('#cdev').onchange=e=>{CD=e.target.value;loadChart()};
 function renderLog(){const dv=$('#lvdev').value,ev=$('#lvev').value,q=$('#lvq').value.toLowerCase();
  const rows=LOGALL.filter(l=>(!dv||l[1]===dv)&&(!ev||l[3]===ev)&&(!q||l.join(' ').toLowerCase().includes(q)));
  $('#lvcount').textContent=rows.length+' von '+LOGALL.length+' Einträgen – Klick auf einen Eintrag öffnet das Gerät';
- $('#lvlist').innerHTML=rows.slice(0,500).map(l=>`<button class="lrow" data-act="logrow" data-ip="${esc(l[1])}"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'};min-width:34px">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span><span class="mono mu" style="font-size:13px">${esc(l[1])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`).join('')||'<div class="mu">Keine Einträge.</div>'+(rows.length>500?'':'')}
+ $('#lvlist').innerHTML=rows.slice(0,500).map(l=>`<button class="lrow" data-act="logrow" data-ip="${esc(l[1])}"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${evc(l[3])};min-width:34px">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span><span class="mono mu" style="font-size:13px">${esc(l[1])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`).join('')||'<div class="mu">Keine Einträge.</div>'+(rows.length>500?'':'')}
 async function openLog(ip){LOGALL=(await (await fetch('/api/log')).json()).log;
  $('#lvdev').innerHTML='<option value="">Alle Geräte</option>'+[...new Set(LOGALL.map(l=>l[1]))].map(i=>`<option value="${esc(i)}">${esc(i)}</option>`).join('');
  $('#lvdev').value=ip||'';$('#lvev').value='';$('#lvq').value='';renderLog();$('#lv').style.display='flex'}
@@ -786,14 +1137,21 @@ function renderRange(){if(!R)return;const mon=new Set((S?S.devices:[]).map(d=>d.
  const n=RSEL.size;$('#rgo').disabled=!n;$('#rgo').textContent=n?'Auswahl überwachen ('+n+')':'Auswahl überwachen'}
 async function rgo(){if(!R||!RSEL.size)return;const items=[...RSEL].map(ip=>{const h=R.hosts.find(x=>x.ip===ip);return {ip,name:(h&&h.belegt&&h.name&&h.name!=='Dieser PC')?h.name:(h&&h.name==='Dieser PC'?'Dieser PC':'')}});
  await post('/api/add',{items});RSEL=new Set();await load();renderRange()}
-async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl();renderLast();renderRange()}catch(e){}}
+const evc=e=>e==='EIN'?'#0a6638':e==='NEU'?'#3b4cca':'#9b1c24';
+let NL=[],NF='n';
+async function loadNeu(){try{NL=(await (await fetch('/api/neu')).json()).liste;renderNeu()}catch(e){}}
+function renderNeu(){const nn=NL.filter(x=>x.neu).length,c=$('#ncnt');c.hidden=!nn;c.textContent=nn+' neu';
+ $('#nflt').innerHTML=[['n','Neu ('+nn+')'],['a','Alle erkannten ('+NL.length+')']].map(x=>`<button class="pv" style="min-height:38px;padding:0 14px;font-size:14px" aria-pressed="${NF===x[0]}" data-act="nf" data-v="${x[0]}">${x[1]}</button>`).join('');
+ const rows=NL.filter(x=>NF==='a'||x.neu);
+ $('#nlist').innerHTML=rows.map(x=>`<div class="nrow"><span class="nb ${x.neu?'':'old'}">${x.neu?'NEU':'bekannt'}</span><div style="min-width:0"><div class="nm2">${esc(x.name||'(ohne Namen)')}</div><div class="mono mu" style="font-size:12px">${esc(x.ip)}${x.mac?' · '+esc(x.mac):''}</div></div><div class="mu" style="font-size:13px">${x.erst?'beim Erstscan':'entdeckt '+esc(x.zeit)}</div><div class="row" style="gap:6px;justify-content:flex-end">${x.ueberwacht?'<span class="tag2">überwacht</span>':`<button class="btn2" data-act="nwatch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}">Überwachen</button>`}${x.neu?`<button class="btn2" data-act="nack" data-k="${esc(x.key)}">Gesehen</button>`:''}</div></div>`).join('')||'<div class="mu">'+(NF==='n'?'Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.':'Noch nichts erkannt.')+'</div>'}
+async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl();renderLast();renderRange();loadNeu()}catch(e){}}
 function kv(o){return Object.entries(o||{}).map(([k,v])=>'<span class="mu">'+esc(k)+':</span> '+esc(v)).join('<br>')}
 async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+' aus …</div>';$('#extra').scrollIntoView({behavior:'smooth'});
  const d=await (await fetch('/api/scan?ip='+ip)).json();if(d.fehler){$('#extra').innerHTML='<div class="card" style="color:#9b1c24">'+esc(d.fehler)+'</div>';return}
  const r=(k,v)=>v?`<tr><td class="mu" style="width:190px;padding:5px 8px">${k}</td><td style="padding:5px 8px">${v}</td></tr>`:'';
  $('#extra').innerHTML=`<div class="card"><div class="row"><h2>${esc(d.ip)}</h2><button class="lnk" style="margin-left:auto" data-act="closex">schließen</button></div><table style="width:100%;border-collapse:collapse">
  ${r('Status',d.erreichbar?'erreichbar':'keine Ping-Antwort')}${r('Hostname',esc(d.hostname||''))}${r('MAC / Hersteller',esc((d.mac||'')+' '+(d.hersteller||'')))}${r('Betriebssystem-Tipp',esc((d.os_tipp||'')+(d.ttl?' (TTL '+d.ttl+')':'')))}
- ${r('Geräte-Tipp','<b>'+esc((d.typ_tipp||[]).join(', '))+'</b>')}${r('Webserver',esc((d.server||[]).join(' | ')))}${r('mDNS',esc((d.mdns||[]).join(', ')))}${r('NetBIOS',esc((d.netbios||[]).join(', ')))}
+ ${r('Geräte-Tipp','<b>'+esc((d.typ_tipp||[]).join(', '))+'</b>')}${r('Erkannter Name','<b>'+esc(d.auto_name||'')+'</b>')}${r('Webserver',esc((d.server||[]).join(' | ')))}${r('mDNS',esc((d.mdns||[]).join(', ')))}${r('NetBIOS',esc((d.netbios||[]).join(', ')))}
  ${r('SNMP',kv(d.snmp))}${(d.upnp||[]).map(u=>r('UPnP',kv(u))).join('')}
  ${d.ports.map(p=>r('Port '+p.port+' <span class="mu">'+esc(p.dienst)+'</span>',esc(p.titel||'')+(p.zertifikat&&p.zertifikat.subject?' <span class="mu">'+esc(p.zertifikat.subject)+'</span>':''))).join('')}</table></div>`}
 async function sweep(){const net=(TEXT.trim().split(/[\s,;]+/)[0]||'').includes('/')?TEXT.trim().split(/[\s,;]+/)[0]:'192.168.178.0/24';
@@ -808,6 +1166,10 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  else if(a==='ren'){const v=prompt('Name für '+ip,b.dataset.n);if(v!==null){await post('/api/rename',{ip,name:v});load()}}
  else if(a==='clear'){if(confirm('Protokoll wirklich leeren?')){await post('/api/clearlog');load()}}
  else if(a==='addfound'){await post('/api/add',{ip:(window._f||[]).map(g=>g.ip).join(' '),name:''});$('#extra').innerHTML='';load()}
+ else if(a==='nf'){NF=b.dataset.v;renderNeu()}
+ else if(a==='nwatch'){await post('/api/add',{ip:ip,name:b.dataset.name});await load()}
+ else if(a==='nack'){await post('/api/neu/ack',{key:b.dataset.k});loadNeu()}
+ else if(a==='nackall'){await post('/api/neu/ack',{all:true});loadNeu()}
  else if(a==='rscan')rscan();else if(a==='rf'){RF=b.dataset.v;renderRange()}
  else if(a==='rsel'){if(R){R.hosts.filter(h=>h.belegt&&!(S&&S.devices.some(d=>d.ip===h.ip))).forEach(h=>RSEL.add(h.ip));renderRange()}}
  else if(a==='rclr'){RSEL=new Set();renderRange()}else if(a==='rgo')rgo()
@@ -822,6 +1184,59 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
 load();setInterval(load,3000);setTimeout(rscan,800);loadTraffic();setInterval(loadTraffic,3000);loadChart();setInterval(loadChart,15000);
 </script></body></html>
 """
+
+
+MINI_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><title>IP Monitor Mini</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--ac:#3b4cca;--tx:#14202e;--mu:#4a5b70;--ok:#16a05a;--bad:#d93a43;--bd:#cbd6e3}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:#e9eff6;color:var(--tx);font:14px 'Plus Jakarta Sans',system-ui,Segoe UI,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:12px 14px;background:#fff;box-shadow:0 2px 10px rgba(20,32,46,.07)}
+.lg{width:34px;height:34px;border-radius:11px;background:var(--ac);display:flex;align-items:center;justify-content:center;flex:none}
+header b{font-size:16px;font-weight:800}.mu{color:var(--mu)}
+.btn{border:0;border-radius:10px;background:#e8ecfb;color:var(--ac);font:700 13px inherit;font-family:inherit;padding:0 12px;min-height:40px;cursor:pointer}
+.btn:hover{background:#dbe1f9}.btn:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+.btn.p{background:var(--ac);color:#fff}
+main{flex:1;overflow:auto;padding:12px 12px 4px}
+h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);margin:6px 4px 8px;font-weight:800;display:flex;align-items:center;gap:8px}
+.row{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:9px 12px;margin-bottom:6px;min-height:46px}
+.row.off{background:#fdeced}.dot{width:11px;height:11px;border-radius:50%;background:var(--ok);flex:none;position:relative}
+.dot.off{background:var(--bad)}.dot.na{background:#b5c4d8}
+.dot:not(.off):not(.na)::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--ok);animation:p 2s ease-out infinite}
+@keyframes p{from{transform:scale(1);opacity:.55}to{transform:scale(2.6);opacity:0}}
+@media (prefers-reduced-motion:reduce){.dot::after{animation:none!important}}
+.nm{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ip{font:12px Consolas,monospace;color:var(--mu)}
+.fl{flex:1;min-width:0}.rt{text-align:right;font-size:12px;color:var(--mu);white-space:nowrap}
+.bad{font-size:11px;font-weight:800;background:#e8ecfb;color:var(--ac);border-radius:99px;padding:2px 9px}
+.cnt{font-size:11px;font-weight:800;background:var(--ac);color:#fff;border-radius:99px;padding:2px 8px}
+.empty{color:var(--mu);padding:8px 6px 14px;font-size:13px}
+footer{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#fff;border-top:1px solid var(--bd)}
+.s{display:inline-flex;font-weight:800;font-size:12px;border-radius:99px;padding:3px 10px}
+</style></head><body>
+<header><div class="lg"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.4"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg></div>
+<div style="flex:1;min-width:0"><b>IP Monitor</b><div class="mu" id="sum" style="font-size:12px">lädt …</div></div>
+<button class="btn" data-act="big">Große Ansicht</button></header>
+<main><h2>Überwachte Geräte</h2><div id="dl"></div><h2>Neue Geräte <span class="cnt" id="nc" hidden></span></h2><div id="nl"></div></main>
+<footer><button class="btn p" data-act="scan" id="sc">Netz scannen</button><span class="mu" style="font-size:12px" id="ft">Aktualisiert alle 3 Sekunden</span></footer>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});let NL=[];
+async function load(){try{const S=await (await fetch('/api/state')).json(),N=(await (await fetch('/api/neu')).json()).liste;NL=N;
+ const D=S.devices.slice().sort((a,b)=>(b.status==='AUS')-(a.status==='AUS')||(a.name||a.auto||a.ip).localeCompare(b.name||b.auto||b.ip));
+ const up=D.filter(d=>d.status==='EIN').length,dn=D.filter(d=>d.status==='AUS').length;
+ $('#sum').innerHTML=D.length?`<span class="s" style="background:#d4f3e2;color:#0a6638">${up} online</span> <span class="s" style="background:${dn?'#fcd9db':'#eef1f6'};color:${dn?'#9b1c24':'#4a5b70'}">${dn} offline</span>`:'Noch keine Geräte';
+ $('#dl').innerHTML=D.map(d=>{const off=d.status==='AUS';return `<div class="row ${off?'off':''}"><i class="dot ${off?'off':d.status?'':'na'}" aria-hidden="true"></i><div class="fl"><div class="nm">${esc(d.name||d.auto||d.ip)}</div><div class="ip">${esc(d.ip)}</div></div><div class="rt"><b style="color:${off?'#9b1c24':'#0a6638'}">${off?'AUS':d.status?'EIN':'…'}</b><br>${esc(d.dauer||'')}${!off&&d.ms?' · '+Math.round(d.ms)+' ms':''}</div></div>`}).join('')||'<div class="empty">Noch keine Geräte überwacht. In der großen Ansicht den IP-Bereich scannen und Geräte auswählen.</div>';
+ const nn=N.filter(x=>x.neu);$('#nc').hidden=!nn.length;$('#nc').textContent=nn.length;
+ $('#nl').innerHTML=nn.map(x=>`<div class="row"><span class="bad">NEU</span><div class="fl"><div class="nm">${esc(x.name||'(ohne Namen)')}</div><div class="ip">${esc(x.ip)} · ${esc(x.zeit.slice(0,16))}</div></div>${x.ueberwacht?'':`<button class="btn" data-act="watch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}" data-k="${esc(x.key)}">Überwachen</button>`}<button class="btn" data-act="ack" data-k="${esc(x.key)}" aria-label="Gesehen">OK</button></div>`).join('')||'<div class="empty">Keine neuen Geräte im Netz.</div>';
+ $('#ft').textContent='Aktualisiert '+new Date().toLocaleTimeString('de-DE')}catch(e){$('#sum').textContent='Programm nicht erreichbar'}}
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act;
+ if(a==='big')await post('/api/big');
+ else if(a==='scan'){b.disabled=true;b.textContent='Scan läuft …';await post('/api/discover');setTimeout(()=>{b.disabled=false;b.textContent='Netz scannen';load()},9000)}
+ else if(a==='watch'){await post('/api/add',{ip:b.dataset.ip,name:b.dataset.name});load()}
+ else if(a==='ack'){await post('/api/neu/ack',{key:b.dataset.k});load()}});
+load();setInterval(load,3000);
+</script></body></html>"""
 
 
 class H(BaseHTTPRequestHandler):
@@ -851,9 +1266,14 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, HTML, "text/html; charset=utf-8")
+            if u.path == "/mini":
+                return self.send(200, MINI_HTML, "text/html; charset=utf-8")
+            if u.path == "/api/neu":
+                return self.send(200, json.dumps({"liste": neu_list()}))
             if u.path == "/api/range":
-                pre = q.get("prefix", [""])[0].strip() or ".".join(find_gateway().split(".")[:3])
-                return self.send(200, json.dumps(scan_range(pre)))
+                dp = default_prefix()
+                pre = q.get("prefix", [""])[0].strip() or dp
+                return self.send(200, json.dumps(scan_range(pre, register=(pre == dp))))
             if u.path == "/api/version":
                 return self.send(200, json.dumps({"v": VERSION}))
             if u.path == "/api/chart":
@@ -921,9 +1341,17 @@ class H(BaseHTTPRequestHandler):
                 with LOCK:
                     log.clear()
                     open(LOGF, "w").close()
+            elif u.path == "/api/neu/ack":
+                neu_ack(None if b.get("all") else str(b.get("key", "")))
+            elif u.path == "/api/discover":
+                threading.Thread(target=scan_default, daemon=True).start()
+            elif u.path == "/api/mini":
+                threading.Thread(target=open_mini, daemon=True).start()
+            elif u.path == "/api/big":
+                webbrowser.open(f"http://{HOST}:{PORT}/")
             elif u.path == "/api/shutdown":
                 self.send(200, "{}")
-                threading.Thread(target=lambda: (save_hist(), STOP.set(), SERVER.shutdown()), daemon=True).start()
+                threading.Thread(target=stop_all, daemon=True).start()
                 return
             self.send(200, "{}")
         except ValueError:
@@ -934,6 +1362,12 @@ class H(BaseHTTPRequestHandler):
 
 def main():
     global SERVER
+    if os.name == "nt":
+        try:                               # scharfe Darstellung + richtige Pixelwerte fuer die Fensterplatzierung
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
     load()
     url = f"http://{HOST}:{PORT}/"
     SERVER = None
@@ -948,8 +1382,14 @@ def main():
                         alt = json.loads(r.read()).get("v")
                 except Exception:
                     alt = None
-                if alt == VERSION:        # gleiche Version laeuft schon -> nur Browser oeffnen
-                    webbrowser.open(url)
+                if alt == VERSION:        # gleiche Version laeuft schon -> dort Fenster oeffnen
+                    if "--mini" in sys.argv:
+                        try:
+                            urllib.request.urlopen(urllib.request.Request(url + "api/mini", data=b"{}", method="POST"), timeout=3)
+                        except Exception:
+                            pass
+                    elif "--no-browser" not in sys.argv:
+                        webbrowser.open(url)
                     return
                 try:                      # andere/alte Version -> sauber beenden lassen und uebernehmen
                     urllib.request.urlopen(urllib.request.Request(url + "api/shutdown", data=b"{}", method="POST"), timeout=3)
@@ -961,7 +1401,12 @@ def main():
         return
     threading.Thread(target=monitor_loop, daemon=True).start()
     threading.Thread(target=traffic_loop, daemon=True).start()
-    if "--no-browser" not in sys.argv:
+    threading.Thread(target=discover_loop, daemon=True).start()
+    if os.name == "nt" or os.environ.get("IPM_TRAY"):
+        start_tray()
+    if "--mini" in sys.argv:
+        threading.Timer(1.0, open_mini).start()
+    elif "--no-browser" not in sys.argv:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         SERVER.serve_forever()

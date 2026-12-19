@@ -57,7 +57,7 @@ def do_ping(ip):
         t = int(ttl.group(1))
         res["ttl"] = t
         res["os_tipp"] = ("Linux/Unix/Android/iOS" if t <= 64 else
-                          "Windows" if t <= 128 else "Netzwerkgeraet (Router/Switch)")
+                          "Windows" if t <= 128 else "Netzwerkgerät oder eingebettetes Gerät (Router, Switch, Smart-Home)")
     if ms:
         res["ping_ms"] = ms[-1].replace(",", ".")
     return res
@@ -400,7 +400,8 @@ def mac_vendor(mac):
             v = r.read(200).decode("utf-8", "replace").strip()
     except Exception:
         pass
-    _vendor_cache[mac] = v
+    if v:
+        _vendor_cache[mac] = v
     return v
 
 
@@ -485,6 +486,43 @@ def typ_tipp(res):
     return t
 
 
+# ---------------------------------------------------------------- Geraete sinnvoll benennen
+def meaningless_host(h):
+    """True, wenn der Hostname nichts aussagt (leer, MAC-artig, z. B. CLO-bc744b7f84d9 oder ESP_A1B2C3)."""
+    h = (h or "").split(".")[0].strip().lower()
+    return (not h or h in ("localhost", "unknown", "(null)") or
+            bool(re.fullmatch(r"[a-z]{1,6}[-_][0-9a-f]{6,16}", h)) or
+            bool(re.fullmatch(r"[0-9a-f:_-]{8,}", h)) or bool(re.search(r"[0-9a-f]{12}", h)))
+
+
+def kurz_hersteller(v):
+    v = re.sub(r"[,.()]", " ", v or "")
+    v = re.sub(r"\b(inc|ltd|co|corp|corporation|gmbh|ag|llc|limited|company|technologies|technology|"
+               r"electronics|electronic|international|intl|group|smart|trading|kg|sa|bv|oy)\b", " ", v, flags=re.I)
+    return " ".join(v.split()[:2])
+
+
+def auto_name(hostname, vendor, tips):
+    """Echter Hostname, wenn er etwas aussagt - sonst Typ + Hersteller, z. B. 'Smart-Home-Schalter/Steckdose (Tuya)'."""
+    h = (hostname or "").split(".")[0].strip()
+    if not meaningless_host(h):
+        return h
+    ven = kurz_hersteller(vendor)
+    tip = (tips[0] if tips else "").split(" (")[0].strip()
+    if tip and ven and ven.lower().split()[0] not in tip.lower():
+        return f"{tip} ({ven})"
+    if tip:
+        return tip
+    if ven:
+        return f"{ven}-Gerät"
+    return h
+
+
+def friendly_name(hostname, vendor):
+    return auto_name(hostname, vendor, typ_tipp({"hostname": hostname or "", "hersteller": vendor or ""}))
+
+
+
 def scan_device(ip):
     t0 = time.time()
     res = {"ip": ip}
@@ -518,6 +556,10 @@ def scan_device(ip):
     res["hersteller"] = f_ven.result() if f_ven else None
     res["mac_privat"] = bool(mac and int(mac[1], 16) & 2)
     res["typ_tipp"] = typ_tipp(res)
+    # TTL 255 haben auch viele Steckdosen, Kameras und Konsolen - nicht automatisch ein Router
+    if res.get("ttl", 0) > 128 and res["typ_tipp"] and not any("Router" in x for x in res["typ_tipp"]):
+        res["os_tipp"] = "Eingebettetes Gerät (TTL %d), kein Router" % res["ttl"]
+    res["auto_name"] = auto_name(res.get("hostname"), res.get("hersteller"), res["typ_tipp"])
     res["dauer_s"] = round(time.time() - t0, 1)
     if not res["erreichbar"] and not found:
         res["hinweis"] = ("Keine Antwort. Geraet aus, andere IP/anderes Netz, oder Firewall "
@@ -663,7 +705,7 @@ function show(d){
  h+=row('Hostname',esc(d.hostname||''));
  h+=row('MAC-Adresse',esc(d.mac||'')+(d.mac?` <span class="mu">(Hersteller: OUI ${esc(d.oui)} – <a target="_blank" href="https://maclookup.app/search/result?mac=${encodeURIComponent(d.mac)}">nachschlagen</a>)</span>`:''));
  h+=row('Hersteller',esc(d.hersteller||'')+(d.mac_privat?' <span class="mu">(zufällige/private MAC, z. B. Smartphone)</span>':''));
- h+=row('Geräte-Tipp','<b>'+esc((d.typ_tipp||[]).join(', '))+'</b>');
+ h+=row('Geräte-Tipp','<b>'+esc((d.typ_tipp||[]).join(', '))+'</b>');h+=row('Erkannter Name','<b>'+esc(d.auto_name||'')+'</b>');
  h+=row('Webserver',esc((d.server||[]).join(' | ')));
  h+=row('mDNS / Bonjour',esc((d.mdns||[]).join(', ')));
  h+=row('NetBIOS',esc((d.netbios||[]).join(', ')));
