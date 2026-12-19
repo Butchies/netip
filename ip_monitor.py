@@ -212,6 +212,97 @@ def add_device(text, name=""):
         save_cfg()
 
 
+# ---------------------------------------------------------------- Datenverkehr
+import urllib.request
+
+TRAFFIC = {"pc": {"rx": [], "tx": [], "sum_rx": 0, "sum_tx": 0},
+           "router": {"rx": [], "tx": [], "sum_rx": 0, "sum_tx": 0, "ok": None, "ip": ""}}
+
+
+def pc_bytes():
+    try:
+        if ga.IS_WIN:
+            out = ga.run(["netstat", "-e"], 5)
+            m = re.search(r"^\s*Bytes\s+(\d+)\s+(\d+)", out, re.M)
+            return (int(m.group(1)), int(m.group(2))) if m else None
+        rx = tx = 0
+        with open("/proc/net/dev") as f:
+            for line in list(f)[2:]:
+                name, data = line.split(":", 1)
+                if name.strip() == "lo":
+                    continue
+                c = data.split()
+                rx += int(c[0])
+                tx += int(c[8])
+        return rx, tx
+    except Exception:
+        return None
+
+
+def find_gateway():
+    if cfg.get("router"):
+        return cfg["router"]
+    if ga.IS_WIN:
+        m = re.search(r"(?:Standardgateway|Default Gateway)[ .]*:\s*(\d+\.\d+\.\d+\.\d+)", ga.run(["ipconfig"], 6))
+    else:
+        m = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", ga.run(["ip", "route"], 4))
+    return m.group(1) if m else "192.168.178.1"
+
+
+def router_bytes(gw):
+    """Gesamt-Zaehler des Routers per UPnP (Fritzbox ohne Anmeldung: Port 49000)."""
+    svc = "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1"
+    body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+            f'<u:GetAddonInfos xmlns:u="{svc}"/></s:Body></s:Envelope>')
+    try:
+        req = urllib.request.Request(
+            f"http://{gw}:49000/igdupnp/control/WANCommonIFC1", data=body.encode(),
+            headers={"Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{svc}#GetAddonInfos"'})
+        with urllib.request.urlopen(req, timeout=2) as r:
+            x = r.read(20000).decode("utf-8", "replace")
+        def g(*names):
+            for n in names:
+                m = re.search(rf"<{n}>(\d+)</{n}>", x)
+                if m:
+                    return int(m.group(1))
+        rx = g("NewX_AVM_DE_TotalBytesReceived64", "NewTotalBytesReceived")
+        tx = g("NewX_AVM_DE_TotalBytesSent64", "NewTotalBytesSent")
+        return (rx, tx) if rx is not None and tx is not None else None
+    except Exception:
+        return None
+
+
+def traffic_loop():
+    last = {"pc": None, "router": None}
+    gw, gw_t = None, 0
+    while not STOP.is_set():
+        t = time.time()
+        if cfg.get("router"):
+            gw = cfg["router"]
+        elif gw is None or t - gw_t > 60:
+            gw, gw_t = find_gateway(), t
+        TRAFFIC["router"]["ip"] = gw
+        for key, val in (("pc", pc_bytes()), ("router", router_bytes(gw))):
+            T = TRAFFIC[key]
+            if key == "router":
+                T["ok"] = val is not None
+            if val is None:
+                last[key] = None
+                continue
+            if last[key]:
+                dt = max(0.5, t - last[key][0])
+                drx, dtx = val[0] - last[key][1], val[1] - last[key][2]
+                if drx >= 0 and dtx >= 0:
+                    T["rx"].append(round(drx / dt))
+                    T["tx"].append(round(dtx / dt))
+                    T["sum_rx"] += drx
+                    T["sum_tx"] += dtx
+                    del T["rx"][:-120], T["tx"][:-120]
+            last[key] = (t, val[0], val[1])
+        STOP.wait(3)
+
+
 HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>IP Monitor</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&family=DM+Mono:wght@400;500&display=swap">
@@ -244,6 +335,9 @@ textarea{font-family:'DM Mono',monospace;resize:vertical}
 .sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(59,76,202,0) 0deg,rgba(59,76,202,.28) 70deg,rgba(59,76,202,0) 72deg);animation:spin 4.5s linear infinite}
 .bl{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%}
 .bl i{position:absolute;inset:0;border-radius:50%;background:inherit;animation:blip 2.2s ease-out infinite}
+.tb{flex:1 1 320px;min-width:0;background:#f3f6fb;border-radius:14px;padding:14px 16px}.tb h3{margin:0 0 8px;font-size:15px}
+.tc{display:flex;align-items:flex-end;gap:2px;height:42px}.tc i{flex:1;border-radius:2px 2px 0 0;min-height:2px;background:var(--ac)}.tc.up i{background:#0d9488}
+.big{font-size:24px;font-weight:800}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
 .dev{border-top:6px solid var(--ok);display:flex;flex-direction:column;gap:11px;animation:rise .5s ease-out both}
 .dev.off{border-top-color:var(--bad)}.dev.flash{animation:ring 1.4s ease-out}
@@ -278,6 +372,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <span class="pill" id="pUp" style="background:#d4f3e2;color:#0a6638"></span><span class="pill" id="pDn" style="background:#fcd9db;color:#9b1c24"></span>
 <label class="mu"><input type="checkbox" id="snd" checked> Ton</label>
 <button class="btn2" data-act="quit">Beenden</button></div>
+
+<section class="card" id="trf"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Datenverkehr</h2><span class="mu" style="font-size:13px" id="trfinfo"></span></div>
+<div class="row" style="align-items:stretch;gap:18px" id="trfbody"></div></section>
 
 <div class="row only-b" style="align-items:stretch">
 <section class="card" style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:18px">
@@ -360,6 +457,15 @@ function render(){
  const ms=D.filter(d=>d.ms!=null),avg=ms.length?Math.round(ms.reduce((a,d)=>a+d.ms,0)/ms.length):0,vs=D.filter(d=>d.verf!=null),av=vs.length?(vs.reduce((a,d)=>a+d.verf,0)/vs.length).toFixed(1):'0.0';
  $('#stats').innerHTML=[[up,'EIN','#0a6638'],[dn,'AUS','#9b1c24'],[avg+' ms','Ø Antwortzeit',''],[av+' %','Verfügbarkeit','']].map(s=>`<div class="stat"><div style="color:${s[2]}">${s[0]}</div><div class="mu" style="font-size:13px;font-weight:400">${s[1]}</div></div>`).join('');
  $('#term').innerHTML='<div class="mu">protokoll.csv</div>'+S.log.slice(0,7).map(l=>`<div class="row" style="gap:8px"><span class="mu">${esc(l[0].slice(11))}</span><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'}">${esc(l[3])}</b><span>${esc(l[2]||l[1])}</span><span class="mu">${esc(l[4])}</span></div>`).join('')+'<div class="row" style="gap:6px"><span style="color:var(--ac)">$</span><span class="cur"></span></div>'}
+function mb(v){const m=v*8/1e6;return (m>=100?m.toFixed(0):m>=10?m.toFixed(1):m.toFixed(2))+' Mbit/s'}
+function vol(b){return b>=1e9?(b/1e9).toFixed(2)+' GB':(b/1e6).toFixed(1)+' MB'}
+function bars(a,cls){const w=a.slice(-40),mx=Math.max(1,...w);return '<div class="tc '+cls+'">'+w.map(v=>`<i style="height:${Math.max(2,Math.round(40*v/mx))}px"></i>`).join('')+'</div>'}
+function trafficBox(title,T,note){const n=T.rx.length;if(!n)return `<div class="tb"><h3>${title}</h3><div class="mu">${note}</div></div>`;
+ return `<div class="tb"><h3>${title}</h3><div class="row" style="gap:22px;align-items:flex-start"><div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▼ Download</div><div class="big" style="color:var(--ac)">${mb(T.rx[n-1])}</div>${bars(T.rx,'')}<div class="mu" style="font-size:12px">seit Start: ${vol(T.sum_rx)}</div></div>
+ <div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▲ Upload</div><div class="big" style="color:#0d9488">${mb(T.tx[n-1])}</div>${bars(T.tx,'up')}<div class="mu" style="font-size:12px">seit Start: ${vol(T.sum_tx)}</div></div></div></div>`}
+async function loadTraffic(){try{const T=await (await fetch('/api/traffic')).json();
+ $('#trfbody').innerHTML=trafficBox('Dieser PC',T.pc,'Wird gemessen …')+trafficBox('Internet (Router '+esc(T.router.ip)+')',T.router,T.router.ok===false?'Router liefert keine Zähler (UPnP aus oder anderer Hersteller).':'Wird gemessen …');
+ $('#trfinfo').innerHTML='alle 3 Sek. · <a class="lnk" data-act="router">Router-IP ändern</a> · <a class="lnk" href="/api/export.json">Alles exportieren (JSON)</a>'}catch(e){}}
 async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry()}catch(e){}}
 function kv(o){return Object.entries(o||{}).map(([k,v])=>'<span class="mu">'+esc(k)+':</span> '+esc(v)).join('<br>')}
 async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+' aus …</div>';$('#extra').scrollIntoView({behavior:'smooth'});
@@ -382,8 +488,9 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  else if(a==='ren'){const v=prompt('Name für '+ip,b.dataset.n);if(v!==null){await post('/api/rename',{ip,name:v});load()}}
  else if(a==='clear'){if(confirm('Protokoll wirklich leeren?')){await post('/api/clearlog');load()}}
  else if(a==='addfound'){await post('/api/add',{ip:(window._f||[]).map(g=>g.ip).join(' '),name:''});$('#extra').innerHTML='';load()}
+ else if(a==='router'){const v=prompt('IP des Routers (leer = automatisch erkennen):','');if(v!==null){await post('/api/router',{ip:v});}}
  else if(a==='quit'){await fetch('/api/shutdown',{method:'POST'});document.body.innerHTML='<p style="padding:30px">Programm beendet.</p>'}});
-load();setInterval(load,3000);
+load();setInterval(load,3000);loadTraffic();setInterval(loadTraffic,3000);
 </script></body></html>
 """
 
@@ -415,6 +522,14 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, HTML, "text/html; charset=utf-8")
+            if u.path == "/api/traffic":
+                return self.send(200, json.dumps(TRAFFIC))
+            if u.path == "/api/export.json":
+                dump = {"exportiert": fmt(time.time()), "geraete": snapshot()["devices"],
+                        "protokoll": [dict(zip(["zeit", "ip", "name", "ereignis", "hinweis"], r)) for r in log],
+                        "datenverkehr": TRAFFIC}
+                return self.send(200, json.dumps(dump, ensure_ascii=False, indent=1), "application/json; charset=utf-8",
+                                 {"Content-Disposition": "attachment; filename=ip-monitor-export.json"})
             if u.path == "/api/state":
                 return self.send(200, json.dumps(snapshot()))
             if u.path == "/api/log.csv":
@@ -455,6 +570,11 @@ class H(BaseHTTPRequestHandler):
                 with LOCK:
                     cfg["interval"] = max(3, min(3600, int(b.get("sec", 10))))
                     save_cfg()
+            elif u.path == "/api/router":
+                ip = str(ipaddress.ip_address(str(b.get("ip", "")).strip())) if str(b.get("ip", "")).strip() else ""
+                with LOCK:
+                    cfg["router"] = ip
+                    save_cfg()
             elif u.path == "/api/clearlog":
                 with LOCK:
                     log.clear()
@@ -480,6 +600,7 @@ def main():
         webbrowser.open(url)
         return
     threading.Thread(target=monitor_loop, daemon=True).start()
+    threading.Thread(target=traffic_loop, daemon=True).start()
     if "--no-browser" not in sys.argv:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
