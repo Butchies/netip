@@ -404,6 +404,44 @@ def mac_vendor(mac):
     return v
 
 
+VENDOR_TIPPS = [
+    (r"\bamazon\b", "Amazon-Gerät (Echo/Alexa, Fire TV, Kindle, Ring, Blink)"),
+    (r"\bapple\b", "Apple-Gerät (iPhone, iPad, Mac, Apple TV, HomePod)"),
+    (r"\bsamsung\b", "Samsung-Gerät (Smartphone, TV, Haushaltsgerät)"),
+    (r"\bgoogle\b|\bnest\b", "Google-Gerät (Nest, Chromecast, Pixel)"),
+    (r"\bavm\b", "AVM-Gerät (Fritzbox, Repeater, Powerline)"),
+    (r"\bsonos\b", "Sonos-Lautsprecher"),
+    (r"philips lighting|signify", "Philips Hue (Smart-Home-Beleuchtung)"),
+    (r"espressif", "ESP32/ESP8266 (Smart-Home- oder Bastel-Gerät)"),
+    (r"raspberry", "Raspberry Pi"),
+    (r"tp-?link", "TP-Link-Gerät (Router, Steckdose, Kamera)"),
+    (r"xiaomi|roborock", "Xiaomi/Roborock-Gerät (Smart-Home, Saugroboter)"),
+    (r"huawei|honor", "Huawei/Honor-Gerät"),
+    (r"\bsony\b", "Sony-Gerät (TV, PlayStation, Kamera)"),
+    (r"nintendo", "Nintendo-Konsole"),
+    (r"microsoft", "Microsoft-Gerät (Xbox, Surface, PC)"),
+    (r"\blg\b", "LG-Gerät (TV, Haushaltsgerät)"),
+    (r"brother|canon|epson|lexmark|kyocera|xerox", "Drucker/Scanner"),
+    (r"hewlett|\bhp\b", "HP-Gerät (PC oder Drucker)"),
+    (r"synology|qnap|western digital", "NAS / Speicher"),
+    (r"ubiquiti|netgear|d-link|\basus\b|mikrotik|zyxel|devolo", "Netzwerkgerät (Router, Switch, Access Point)"),
+    (r"\bintel\b|realtek|\bmsi\b|gigabyte|dell|lenovo", "PC / Notebook (Netzwerkkarte)"),
+    (r"hikvision|dahua|reolink|axis comm", "Überwachungskamera"),
+    (r"shelly|allterco|tuya|sonoff|itead", "Smart-Home-Schalter/Steckdose"),
+]
+HOST_TIPPS = [
+    (r"^(echo|amazon|kindle|fire|alexa)", "Amazon-Gerät (Echo/Alexa, Fire TV, Kindle)"),
+    (r"iphone|ipad|macbook|imac|apple-?tv|homepod", "Apple-Gerät"),
+    (r"galaxy|samsung", "Samsung-Gerät"),
+    (r"android|pixel|chromecast", "Android / Google-Gerät"),
+    (r"^esp[-_0-9]|tasmota|shelly", "Smart-Home-Gerät (ESP/Shelly/Tasmota)"),
+    (r"raspberry|^pi-?", "Raspberry Pi"),
+    (r"diskstation|synology|nas", "NAS"),
+    (r"printer|drucker|^npi|^brw|^epson", "Drucker"),
+    (r"^desktop-|^laptop-|-pc$", "Windows-PC / Notebook"),
+]
+
+
 def typ_tipp(res):
     ports = {p["port"] for p in res.get("ports", [])}
     txt = " ".join([res.get("hostname") or "", " ".join(res.get("server", [])),
@@ -411,6 +449,14 @@ def typ_tipp(res):
                     json.dumps(res.get("snmp") or {}, ensure_ascii=False),
                     res.get("hersteller") or ""]).lower()
     t = []
+    ven = (res.get("hersteller") or "").lower()
+    for pat, tip in VENDOR_TIPPS:
+        if ven and re.search(pat, ven) and tip not in t:
+            t.append(tip)
+    host = (res.get("hostname") or "").lower()
+    for pat, tip in HOST_TIPPS:
+        if host and re.search(pat, host) and not any(tip.split(" ")[0] == x.split(" ")[0] for x in t):
+            t.append(tip)
     if ports & {9100, 515, 631} or "printer" in txt or "drucker" in txt:
         t.append("Drucker")
     if 554 in ports or 8554 in ports or "camera" in txt or "kamera" in txt:
@@ -429,9 +475,9 @@ def typ_tipp(res):
         t.append("MQTT / Smart-Home")
     if 5900 in ports:
         t.append("VNC-Fernzugriff")
-    if "apple" in txt or "airplay" in txt:
+    if ("apple" in txt or "airplay" in txt) and not any(x.startswith("Apple") for x in t):
         t.append("Apple-Gerät")
-    if "android" in txt or "google" in txt or "chromecast" in txt:
+    if ("android" in txt or "google" in txt or "chromecast" in txt) and not any(x.startswith(("Android", "Google")) for x in t):
         t.append("Android / Google-Gerät")
     if not t and res.get("mac_privat"):
         t.append("vermutlich Smartphone/Tablet (private MAC)")
