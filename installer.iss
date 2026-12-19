@@ -19,7 +19,8 @@ UninstallDisplayIcon={app}\IP-Monitor.exe
 Compression=lzma2
 SolidCompression=yes
 DisableProgramGroupPage=yes
-CloseApplications=yes
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
@@ -39,3 +40,28 @@ Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: 
 
 [Run]
 Filename: "{app}\IP-Monitor.exe"; Description: "IP Monitor jetzt starten"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure BeendeProgramm();
+var R: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM IP-Monitor.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
+  Sleep(800);
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  BeendeProgramm();
+  Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then BeendeProgramm();
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  BeendeProgramm();
+  Result := True;
+end;

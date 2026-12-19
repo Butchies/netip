@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 import geraet_auslesen as ga
 
+VERSION = "1.0.5"
 HOST, PORT = "127.0.0.1", 8766
 DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
                         "IP-Monitor" if os.environ.get("APPDATA") else ".ip-monitor")
@@ -741,6 +742,8 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, HTML, "text/html; charset=utf-8")
+            if u.path == "/api/version":
+                return self.send(200, json.dumps({"v": VERSION}))
             if u.path == "/api/chart":
                 return self.send(200, json.dumps(chart_data(q.get("range", ["m"])[0], q.get("dev", ["all"])[0])))
             if u.path == "/api/log":
@@ -817,9 +820,27 @@ def main():
     global SERVER
     load()
     url = f"http://{HOST}:{PORT}/"
-    try:
-        SERVER = ThreadingHTTPServer((HOST, PORT), H)
-    except OSError:                       # laeuft schon -> nur Browser oeffnen
+    SERVER = None
+    for versuch in range(25):
+        try:
+            SERVER = ThreadingHTTPServer((HOST, PORT), H)
+            break
+        except OSError:                   # Port belegt: laeuft schon eine Instanz?
+            if versuch == 0:
+                try:
+                    with urllib.request.urlopen(url + "api/version", timeout=2) as r:
+                        alt = json.loads(r.read()).get("v")
+                except Exception:
+                    alt = None
+                if alt == VERSION:        # gleiche Version laeuft schon -> nur Browser oeffnen
+                    webbrowser.open(url)
+                    return
+                try:                      # andere/alte Version -> sauber beenden lassen und uebernehmen
+                    urllib.request.urlopen(urllib.request.Request(url + "api/shutdown", data=b"{}", method="POST"), timeout=3)
+                except Exception:
+                    pass
+            time.sleep(0.4)
+    if SERVER is None:
         webbrowser.open(url)
         return
     threading.Thread(target=monitor_loop, daemon=True).start()
