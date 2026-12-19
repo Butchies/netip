@@ -44,6 +44,7 @@ def fmt(ts):
 
 def load():
     global log
+    load_hist()
     try:
         with open(CFG, encoding="utf-8") as f:
             cfg.update(json.load(f))
@@ -111,6 +112,7 @@ def run_check(d):
     up, ms = check(ip)
     now = time.time()
     with LOCK:
+        rec_check(ip, up, ms)
         s = state.setdefault(ip, {"status": None, "since": now, "ms": None, "fails": 0,
                                   "checks": 0, "okc": 0, "last": 0, "hist": []})
         s["checks"] += 1
@@ -156,12 +158,17 @@ def dur_txt(sec):
 
 def monitor_loop():
     ex = cf.ThreadPoolExecutor(40)
+    last_save = time.time()
     while not STOP.is_set():
         t0 = time.time()
         with LOCK:
             devs = list(cfg["devices"])
         list(ex.map(run_check, devs))
+        if time.time() - last_save > 120:
+            save_hist()
+            last_save = time.time()
         STOP.wait(max(1, cfg["interval"] - (time.time() - t0)))
+    save_hist()
 
 
 def snapshot():
@@ -210,6 +217,120 @@ def add_device(text, name=""):
             if ip not in have:
                 cfg["devices"].append({"ip": ip, "name": name.strip()[:60] if len(ips) == 1 else ""})
         save_cfg()
+
+
+# ---------------------------------------------------------------- Verlauf (Diagramme)
+VERLAUF = os.path.join(DATA_DIR, "verlauf.json")
+HIST = {"m": {}, "h": {}}                                     # ip -> {bucket: [ok, gesamt, ms_summe, ms_n]}
+TH = {k: {"m": {}, "h": {}} for k in ("pc", "router")}        # bucket -> [rx_summe, tx_summe, n]
+RANGES = {"m": (60, 60, "m", 0), "h": (24, 3600, "h", 0), "d": (7, 86400, "h", 0), "w": (5, 604800, "h", 4 * 86400)}
+WTAGE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+
+def bump(d, k, vals):
+    a = d.get(k)
+    if a is None:
+        d[k] = list(vals)
+    else:
+        for i, v in enumerate(vals):
+            a[i] += v
+
+
+def rec_check(ip, up, ms):
+    t = time.time()
+    vals = [1 if up else 0, 1, ms if up and ms else 0, 1 if up and ms else 0]
+    bump(HIST["m"].setdefault(ip, {}), int(t // 60 * 60), vals)
+    bump(HIST["h"].setdefault(ip, {}), int(t // 3600 * 3600), vals)
+
+
+def rec_traffic(key, rx, tx):
+    t = time.time()
+    bump(TH[key]["m"], int(t // 60 * 60), [rx, tx, 1])
+    bump(TH[key]["h"], int(t // 3600 * 3600), [rx, tx, 1])
+
+
+def prune_hist():
+    t = time.time()
+    for ip in HIST["m"]:
+        for k in [k for k in HIST["m"][ip] if k < t - 26 * 3600]:
+            del HIST["m"][ip][k]
+    for ip in HIST["h"]:
+        for k in [k for k in HIST["h"][ip] if k < t - 36 * 86400]:
+            del HIST["h"][ip][k]
+    for key in TH:
+        for k in [k for k in TH[key]["m"] if k < t - 26 * 3600]:
+            del TH[key]["m"][k]
+        for k in [k for k in TH[key]["h"] if k < t - 36 * 86400]:
+            del TH[key]["h"][k]
+
+
+def save_hist():
+    try:
+        with LOCK:
+            prune_hist()
+            data = json.dumps({"HIST": HIST, "TH": TH})
+        with open(VERLAUF, "w", encoding="utf-8") as f:
+            f.write(data)
+    except Exception:
+        pass
+
+
+def load_hist():
+    try:
+        with open(VERLAUF, encoding="utf-8") as f:
+            d = json.load(f)
+        for g in ("m", "h"):
+            HIST[g] = {ip: {int(k): v for k, v in b.items()} for ip, b in d["HIST"][g].items()}
+            for key in TH:
+                TH[key][g] = {int(k): v for k, v in d["TH"][key][g].items()}
+    except Exception:
+        pass
+
+
+def chart_data(rng, dev):
+    n, step, src, base = RANGES.get(rng, RANGES["m"])
+    off = time.localtime().tm_gmtoff
+    cur = int((time.time() + off - base) // step)
+    idxs = list(range(cur - n + 1, cur + 1))
+
+    def agg(srcdict, width):
+        out = {}
+        for ts, v in srcdict.items():
+            i = int((ts + off - base) // step)
+            if cur - n < i <= cur:
+                acc = out.setdefault(i, [0] * width)
+                for j in range(width):
+                    acc[j] += v[j]
+        return out
+
+    with LOCK:
+        ips = list(HIST[src]) if dev == "all" else [dev]
+        tot = {}
+        for ip in ips:
+            for i, v in agg(HIST[src].get(ip, {}), 4).items():
+                acc = tot.setdefault(i, [0, 0, 0, 0])
+                for j in range(4):
+                    acc[j] += v[j]
+        tr = {key: agg(TH[key][src], 3) for key in TH}
+    labels = []
+    for i in idxs:
+        t0 = i * step + base - off
+        lt = time.localtime(t0)
+        if rng == "m":
+            labels.append(time.strftime("%H:%M", lt))
+        elif rng == "h":
+            labels.append(time.strftime("%H:00", lt))
+        elif rng == "d":
+            labels.append(WTAGE[lt.tm_wday] + " " + time.strftime("%d.%m.", lt))
+        else:
+            labels.append("ab " + time.strftime("%d.%m.", lt))
+    avail = [round(100 * tot[i][0] / tot[i][1], 1) if i in tot and tot[i][1] else None for i in idxs]
+    ms = [round(tot[i][2] / tot[i][3], 1) if i in tot and tot[i][3] else None for i in idxs]
+    out = {"labels": labels, "avail": avail, "ms": ms}
+    for key in TH:
+        out[key + "_rx"] = [round(tr[key][i][0] / tr[key][i][2]) if i in tr[key] and tr[key][i][2] else None for i in idxs]
+        out[key + "_tx"] = [round(tr[key][i][1] / tr[key][i][2]) if i in tr[key] and tr[key][i][2] else None for i in idxs]
+    return out
 
 
 # ---------------------------------------------------------------- Datenverkehr
@@ -296,6 +417,8 @@ def traffic_loop():
                 if drx >= 0 and dtx >= 0:
                     T["rx"].append(round(drx / dt))
                     T["tx"].append(round(dtx / dt))
+                    with LOCK:
+                        rec_traffic(key, drx / dt, dtx / dt)
                     T["sum_rx"] += drx
                     T["sum_tx"] += dtx
                     del T["rx"][:-120], T["tx"][:-120]
@@ -338,6 +461,10 @@ textarea{font-family:'DM Mono',monospace;resize:vertical}
 .tb{flex:1 1 320px;min-width:0;background:#f3f6fb;border-radius:14px;padding:14px 16px}.tb h3{margin:0 0 8px;font-size:15px}
 .tc{display:flex;align-items:flex-end;gap:2px;height:42px}.tc i{flex:1;border-radius:2px 2px 0 0;min-height:2px;background:var(--ac)}.tc.up i{background:#0d9488}
 .big{font-size:24px;font-weight:800}
+button.logc,button.tline{border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}button.logc:hover,.lrow:hover{outline:2px solid #c5ccf3}
+button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;width:100%}
+.lrow{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;background:#f3f6fb;border:0;border-radius:10px;padding:10px 14px;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
+.cx{display:flex;justify-content:space-between;font-size:12px;color:var(--mu);margin-top:4px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
 .dev{border-top:6px solid var(--ok);display:flex;flex-direction:column;gap:11px;animation:rise .5s ease-out both}
 .dev.off{border-top-color:var(--bad)}.dev.flash{animation:ring 1.4s ease-out}
@@ -376,6 +503,14 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <section class="card" id="trf"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Datenverkehr</h2><span class="mu" style="font-size:13px" id="trfinfo"></span></div>
 <div class="row" style="align-items:stretch;gap:18px" id="trfbody"></div></section>
 
+<section class="card" id="chartcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><h2>Verlauf</h2>
+<div class="row" style="gap:8px"><select id="cdev" class="in" style="width:auto;padding:8px 12px;font-size:14px" aria-label="Gerät"></select><span id="crng" class="row" style="gap:6px"></span></div></div>
+<div class="row" style="align-items:stretch;gap:18px"><div class="tb"><h3>Erreichbarkeit <span class="mu" style="font-weight:400">(% der Prüfungen mit Antwort)</span></h3><div id="ch1"></div></div>
+<div class="tb"><h3>Antwortzeit <span class="mu" style="font-weight:400">(Ø ms)</span></h3><div id="ch2"></div></div></div>
+<div class="row" style="align-items:stretch;gap:18px;margin-top:18px"><div class="tb"><h3>Internet am Router <span class="mu" style="font-weight:400">(Ø Mbit/s)</span></h3><div id="ch3"></div></div>
+<div class="tb"><h3>Dieser PC <span class="mu" style="font-weight:400">(Ø Mbit/s)</span></h3><div id="ch4"></div></div></div>
+<div class="row mu" style="gap:16px;margin-top:10px;font-size:13px"><span><b style="color:var(--ac)">▬</b> Download</span><span><b style="color:#0d9488">▬</b> Upload</span><span><b style="color:var(--ok)">▮</b> 100 %</span><span><b style="color:#e59a00">▮</b> teilweise</span><span><b style="color:var(--bad)">▮</b> überwiegend aus</span><span><b style="color:#c9d3df">▮</b> keine Daten</span></div></section>
+
 <div class="row only-b" style="align-items:stretch">
 <section class="card" style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:18px">
 <h2>Neue Geräte eintragen</h2>
@@ -399,7 +534,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 
 <div class="grid only-b" id="cards"></div>
 <section class="card only-b"><h2 style="margin-bottom:12px">Protokoll</h2><div class="row" style="align-items:stretch" id="logB"></div>
-<div class="row" style="margin-top:12px"><a class="lnk" href="/api/log.csv">als CSV laden</a><button class="lnk red" data-act="clear">Protokoll leeren</button><span class="mu" style="font-size:13px" id="pf"></span></div></section>
+<div class="row" style="margin-top:12px"><button class="btn2" data-act="openlog" data-ip="">Gesamtes Protokoll öffnen</button><a class="lnk" href="/api/log.csv">als CSV laden</a><button class="lnk red" data-act="clear">Protokoll leeren</button><span class="mu" style="font-size:13px" id="pf"></span></div></section>
 
 <div class="row only-c" style="align-items:flex-start">
 <section class="card" style="flex:999 1 680px;min-width:0;overflow-x:auto"><div class="map" id="map"></div></section>
@@ -407,11 +542,19 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px" id="stats"></div>
 <div class="row" style="gap:8px"><span class="mu">Prüfung alle</span><span id="ivc" class="row" style="gap:6px"></span></div>
 <section class="term" id="term"></section>
-<div class="row"><a class="lnk" href="/api/log.csv">als CSV laden</a><button class="lnk red" data-act="clear">leeren</button></div></div>
+<div class="row"><button class="btn2" data-act="openlog" data-ip="">Gesamtes Protokoll öffnen</button><a class="lnk" href="/api/log.csv">CSV</a><button class="lnk red" data-act="clear">leeren</button></div></div>
 </div>
 
 <div id="extra"></div>
 </main>
+<div id="lv" data-act="lvbg" style="display:none;position:fixed;inset:0;background:rgba(20,32,46,.55);z-index:50;align-items:flex-start;justify-content:center;padding:28px 14px;overflow:auto">
+<div class="card" role="dialog" aria-modal="true" aria-label="Protokoll" style="width:min(1040px,100%);display:flex;flex-direction:column;gap:14px">
+<div class="row" style="justify-content:space-between"><h2>Protokoll</h2><button class="btn2" data-act="lvclose">Schließen</button></div>
+<div class="row" style="gap:10px"><select id="lvdev" class="in" style="width:auto;padding:9px 12px;font-size:14px" aria-label="Gerät"></select>
+<select id="lvev" class="in" style="width:auto;padding:9px 12px;font-size:14px" aria-label="Ereignis"><option value="">Alle Ereignisse</option><option>EIN</option><option>AUS</option></select>
+<input id="lvq" class="in" style="flex:1 1 200px;width:auto;padding:9px 12px;font-size:14px" placeholder="Suchen (Name, IP, Datum, Hinweis)">
+<a class="lnk" href="/api/log.csv">CSV</a><button class="lnk red" data-act="clear">leeren</button></div>
+<div class="mu" id="lvcount" style="font-size:13px"></div><div id="lvlist" style="display:flex;flex-direction:column;gap:6px"></div></div></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let S=null,prev={},TEXT='',NAME='';
@@ -445,8 +588,8 @@ function render(){
   return `<article class="card dev ${off?'off':''}"><div class="row" style="justify-content:space-between"><span class="bdg">${d.status||'…'}</span><button class="lnk red" data-act="del" data-ip="${esc(d.ip)}" aria-label="Entfernen">×</button></div>
   <div><div style="font-weight:800;font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</div><div class="mono mu" style="font-size:14px">${esc(d.ip)}</div></div>
   <div class="sp">${h}</div><div class="row mu" style="justify-content:space-between;font-size:14px"><span>${esc(d.dauer)}</span><span>${d.ms!=null?d.ms+' ms':'—'}</span><span>${d.verf!=null?d.verf+' %':'—'}</span></div>
-  <div class="row" style="gap:2px"><button class="lnk" data-act="info" data-ip="${esc(d.ip)}">auslesen</button><button class="lnk" data-act="ren" data-ip="${esc(d.ip)}" data-n="${esc(d.name)}">umbenennen</button></div></article>`}).join(''):'<div class="card mu">Noch keine IP – oben eintragen oder im Netz scannen.</div>';
- const logRow=l=>`<div class="logc"><div class="row" style="gap:8px"><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'}">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span></div><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></div>`;
+  <div class="row" style="gap:2px"><button class="lnk" data-act="info" data-ip="${esc(d.ip)}">auslesen</button><button class="lnk" data-act="chart" data-ip="${esc(d.ip)}">Verlauf</button><button class="lnk" data-act="ren" data-ip="${esc(d.ip)}" data-n="${esc(d.name)}">umbenennen</button></div></article>`}).join(''):'<div class="card mu">Noch keine IP – oben eintragen oder im Netz scannen.</div>';
+ const logRow=l=>`<button class="logc" data-act="openlog" data-ip="${esc(l[1])}"><div class="row" style="gap:8px"><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'}">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span></div><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`;
  $('#logB').innerHTML=S.log.slice(0,8).map(logRow).join('')||'<span class="mu">Noch keine Ereignisse.</span>';$('#pf').textContent='gespeichert in '+S.pfad;
  // Netzkarte
  const M=D.slice(0,14),n=M.length;let ln='',nd='';
@@ -456,7 +599,7 @@ function render(){
  $('#map').innerHTML=ln+'<div class="hub">Router</div>'+nd+(D.length>14?`<div class="mu" style="position:absolute;right:0;bottom:0;font-size:13px">+${D.length-14} weitere (siehe Karten)</div>`:'');
  const ms=D.filter(d=>d.ms!=null),avg=ms.length?Math.round(ms.reduce((a,d)=>a+d.ms,0)/ms.length):0,vs=D.filter(d=>d.verf!=null),av=vs.length?(vs.reduce((a,d)=>a+d.verf,0)/vs.length).toFixed(1):'0.0';
  $('#stats').innerHTML=[[up,'EIN','#0a6638'],[dn,'AUS','#9b1c24'],[avg+' ms','Ø Antwortzeit',''],[av+' %','Verfügbarkeit','']].map(s=>`<div class="stat"><div style="color:${s[2]}">${s[0]}</div><div class="mu" style="font-size:13px;font-weight:400">${s[1]}</div></div>`).join('');
- $('#term').innerHTML='<div class="mu">protokoll.csv</div>'+S.log.slice(0,7).map(l=>`<div class="row" style="gap:8px"><span class="mu">${esc(l[0].slice(11))}</span><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'}">${esc(l[3])}</b><span>${esc(l[2]||l[1])}</span><span class="mu">${esc(l[4])}</span></div>`).join('')+'<div class="row" style="gap:6px"><span style="color:var(--ac)">$</span><span class="cur"></span></div>'}
+ $('#term').innerHTML='<div class="mu">protokoll.csv</div>'+S.log.slice(0,7).map(l=>`<button class="tline" data-act="openlog" data-ip="${esc(l[1])}"><span class="mu">${esc(l[0].slice(11))}</span><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'}">${esc(l[3])}</b><span>${esc(l[2]||l[1])}</span><span class="mu">${esc(l[4])}</span></button>`).join('')+'<div class="row" style="gap:6px"><span style="color:var(--ac)">$</span><span class="cur"></span></div>'}
 function mb(v){const m=v*8/1e6;return (m>=100?m.toFixed(0):m>=10?m.toFixed(1):m.toFixed(2))+' Mbit/s'}
 function vol(b){return b>=1e9?(b/1e9).toFixed(2)+' GB':(b/1e6).toFixed(1)+' MB'}
 function bars(a,cls){const w=a.slice(-40),mx=Math.max(1,...w);return '<div class="tc '+cls+'">'+w.map(v=>`<i style="height:${Math.max(2,Math.round(40*v/mx))}px"></i>`).join('')+'</div>'}
@@ -466,7 +609,37 @@ function trafficBox(title,T,note){const n=T.rx.length;if(!n)return `<div class="
 async function loadTraffic(){try{const T=await (await fetch('/api/traffic')).json();
  $('#trfbody').innerHTML=trafficBox('Dieser PC',T.pc,'Wird gemessen …')+trafficBox('Internet (Router '+esc(T.router.ip)+')',T.router,T.router.ok===false?'Router liefert keine Zähler (UPnP aus oder anderer Hersteller).':'Wird gemessen …');
  $('#trfinfo').innerHTML='alle 3 Sek. · <a class="lnk" data-act="router">Router-IP ändern</a> · <a class="lnk" href="/api/export.json">Alles exportieren (JSON)</a>'}catch(e){}}
-async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry()}catch(e){}}
+
+let CR='m',CD='all',LOGALL=[];
+const RN={m:'Minuten',h:'Stunden',d:'Tag',w:'Woche'};
+function colA(v){return v==null?'#c9d3df':v>=99.5?'#16a05a':v>=50?'#e59a00':'#d93a43'}
+function bars(vals,labels,fmt,colf,max){const W=600,H=130,n=vals.length,bw=W/n,mx=max||Math.max(1,...vals.map(v=>v||0));
+ return '<svg viewBox="0 0 600 130" width="100%" height="130" preserveAspectRatio="none" role="img" aria-label="Balkendiagramm">'+vals.map((v,i)=>{const h=v==null?4:Math.max(3,H*v/mx);
+  return `<rect x="${(i*bw+1).toFixed(1)}" y="${(H-h).toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${colf(v)}"><title>${esc(labels[i])}: ${v==null?'keine Daten':fmt(v)}</title></rect>`}).join('')+'</svg>'+axis(labels)}
+function axis(l){const n=l.length;return `<div class="cx"><span>${esc(l[0])}</span><span>${esc(l[Math.floor(n/2)])}</span><span>${esc(l[n-1])}</span></div>`}
+function lines(rx,tx,labels){const W=600,H=130,n=rx.length,all=[...rx,...tx].filter(v=>v!=null),mx=Math.max(1,...all);
+ const path=a=>{let d='',pen=false;a.forEach((v,i)=>{if(v==null){pen=false;return}const x=(i+.5)*W/n,y=H-3-(H-8)*v/mx;d+=(pen?'L':'M')+x.toFixed(1)+' '+y.toFixed(1);pen=true});return d};
+ const hov=rx.map((v,i)=>`<rect x="${(i*W/n).toFixed(1)}" y="0" width="${(W/n).toFixed(1)}" height="${H}" fill="transparent"><title>${esc(labels[i])}: ▼ ${rx[i]==null?'–':mb(rx[i])}  ▲ ${tx[i]==null?'–':mb(tx[i])}</title></rect>`).join('');
+ if(!all.length)return '<div class="mu" style="padding:30px 0;text-align:center">Noch keine Messwerte im Zeitraum.</div>';
+ return `<svg viewBox="0 0 600 130" width="100%" height="130" preserveAspectRatio="none" role="img" aria-label="Liniendiagramm"><path d="${path(rx)}" fill="none" stroke="#3b4cca" stroke-width="2.4" vector-effect="non-scaling-stroke"/><path d="${path(tx)}" fill="none" stroke="#0d9488" stroke-width="2.4" vector-effect="non-scaling-stroke"/>${hov}</svg>`+axis(labels)+`<div class="mu" style="font-size:12px">Spitze: ${mb(mx)}</div>`}
+async function loadChart(){try{const j=await (await fetch('/api/chart?range='+CR+'&dev='+encodeURIComponent(CD))).json();
+ $('#ch1').innerHTML=bars(j.avail,j.labels,v=>v+' %',colA,100);
+ $('#ch2').innerHTML=bars(j.ms,j.labels,v=>v+' ms',v=>v==null?'#c9d3df':'#3b4cca');
+ $('#ch3').innerHTML=lines(j.router_rx,j.router_tx,j.labels);$('#ch4').innerHTML=lines(j.pc_rx,j.pc_tx,j.labels)}catch(e){}}
+function chartCtl(){$('#crng').innerHTML=Object.keys(RN).map(k=>`<button class="pv" style="min-height:40px;padding:0 14px" aria-pressed="${CR===k}" data-act="range" data-v="${k}">${RN[k]}</button>`).join('');
+ const sel=$('#cdev'),want='<option value="all">Alle Geräte</option>'+(S?S.devices:[]).map(d=>`<option value="${esc(d.ip)}">${esc(d.name||d.auto||d.ip)} (${esc(d.ip)})</option>`).join('');
+ if(sel.dataset.k!==want){sel.innerHTML=want;sel.dataset.k=want}sel.value=CD}
+$('#cdev').onchange=e=>{CD=e.target.value;loadChart()};
+function renderLog(){const dv=$('#lvdev').value,ev=$('#lvev').value,q=$('#lvq').value.toLowerCase();
+ const rows=LOGALL.filter(l=>(!dv||l[1]===dv)&&(!ev||l[3]===ev)&&(!q||l.join(' ').toLowerCase().includes(q)));
+ $('#lvcount').textContent=rows.length+' von '+LOGALL.length+' Einträgen – Klick auf einen Eintrag öffnet das Gerät';
+ $('#lvlist').innerHTML=rows.slice(0,500).map(l=>`<button class="lrow" data-act="logrow" data-ip="${esc(l[1])}"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${l[3]==='EIN'?'#0a6638':'#9b1c24'};min-width:34px">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span><span class="mono mu" style="font-size:13px">${esc(l[1])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`).join('')||'<div class="mu">Keine Einträge.</div>'+(rows.length>500?'':'')}
+async function openLog(ip){LOGALL=(await (await fetch('/api/log')).json()).log;
+ $('#lvdev').innerHTML='<option value="">Alle Geräte</option>'+[...new Set(LOGALL.map(l=>l[1]))].map(i=>`<option value="${esc(i)}">${esc(i)}</option>`).join('');
+ $('#lvdev').value=ip||'';$('#lvev').value='';$('#lvq').value='';renderLog();$('#lv').style.display='flex'}
+['#lvdev','#lvev'].forEach(i=>$(i).onchange=renderLog);$('#lvq').oninput=renderLog;
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#lv').style.display='none'});
+async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl()}catch(e){}}
 function kv(o){return Object.entries(o||{}).map(([k,v])=>'<span class="mu">'+esc(k)+':</span> '+esc(v)).join('<br>')}
 async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+' aus …</div>';$('#extra').scrollIntoView({behavior:'smooth'});
  const d=await (await fetch('/api/scan?ip='+ip)).json();if(d.fehler){$('#extra').innerHTML='<div class="card" style="color:#9b1c24">'+esc(d.fehler)+'</div>';return}
@@ -488,9 +661,14 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  else if(a==='ren'){const v=prompt('Name für '+ip,b.dataset.n);if(v!==null){await post('/api/rename',{ip,name:v});load()}}
  else if(a==='clear'){if(confirm('Protokoll wirklich leeren?')){await post('/api/clearlog');load()}}
  else if(a==='addfound'){await post('/api/add',{ip:(window._f||[]).map(g=>g.ip).join(' '),name:''});$('#extra').innerHTML='';load()}
+ else if(a==='range'){CR=b.dataset.v;chartCtl();loadChart()}
+ else if(a==='chart'){CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}
+ else if(a==='openlog')openLog(ip);else if(a==='lvclose')$('#lv').style.display='none';
+ else if(a==='lvbg'){if(e.target.id==='lv')$('#lv').style.display='none'}
+ else if(a==='logrow'){$('#lv').style.display='none';CD=ip;chartCtl();loadChart();info(ip)}
  else if(a==='router'){const v=prompt('IP des Routers (leer = automatisch erkennen):','');if(v!==null){await post('/api/router',{ip:v});}}
  else if(a==='quit'){await fetch('/api/shutdown',{method:'POST'});document.body.innerHTML='<p style="padding:30px">Programm beendet.</p>'}});
-load();setInterval(load,3000);loadTraffic();setInterval(loadTraffic,3000);
+load();setInterval(load,3000);loadTraffic();setInterval(loadTraffic,3000);loadChart();setInterval(loadChart,15000);
 </script></body></html>
 """
 
@@ -522,6 +700,10 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path == "/":
                 return self.send(200, HTML, "text/html; charset=utf-8")
+            if u.path == "/api/chart":
+                return self.send(200, json.dumps(chart_data(q.get("range", ["m"])[0], q.get("dev", ["all"])[0])))
+            if u.path == "/api/log":
+                return self.send(200, json.dumps({"log": log[::-1]}))
             if u.path == "/api/traffic":
                 return self.send(200, json.dumps(TRAFFIC))
             if u.path == "/api/export.json":
@@ -581,7 +763,7 @@ class H(BaseHTTPRequestHandler):
                     open(LOGF, "w").close()
             elif u.path == "/api/shutdown":
                 self.send(200, "{}")
-                threading.Thread(target=lambda: (STOP.set(), SERVER.shutdown()), daemon=True).start()
+                threading.Thread(target=lambda: (save_hist(), STOP.set(), SERVER.shutdown()), daemon=True).start()
                 return
             self.send(200, "{}")
         except ValueError:
