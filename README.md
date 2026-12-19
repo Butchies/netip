@@ -4,6 +4,7 @@ Webviewer-Programm (läuft lokal im Browser) zur Überwachung von IP-Adressen un
 Nur Python-Standardbibliothek, keine Zusatzpakete.
 
 ## Funktionen
+- **Zwei Ansichten** (Umschalter oben, wird gemerkt): *Karten* (Eintragen in 3 Schritten, Radar, Gerätekarten mit Verlauf, Protokoll) und *Netzkarte* (Befehlszeile, Router-Karte mit Geräteknoten, Statistik, Terminal-Protokoll) – beide hell und animiert
 - **Überwachung:** beliebig viele IPs (auch mehrere auf einmal: `10.0.0.1, 10.0.0.5`, Bereich `192.168.178.10-30`, Netz `192.168.178.0/28`), alle parallel geprüft, Status **EIN / AUS**, seit wann, Antwortzeit, Verfügbarkeit in %, Signalton bei Wechsel
 - **Protokoll:** jeder Wechsel mit Zeitstempel (`%APPDATA%\IP-Monitor\protokoll.csv`), Download als CSV
 - **Netz durchsuchen:** z. B. `192.168.178.0/24`, Geräte mit einem Klick zur Überwachung hinzufügen
