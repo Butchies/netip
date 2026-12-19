@@ -115,8 +115,16 @@ def run_check(d):
         rec_check(ip, up, ms)
         s = state.setdefault(ip, {"status": None, "since": now, "ms": None, "fails": 0,
                                   "checks": 0, "okc": 0, "last": 0, "hist": []})
+        st = STAT.setdefault(ip, {"on_ts": 0, "off_ts": 0, "on_dur": 0, "off_dur": 0, "tot_on": 0, "tot_off": 0})
+        dt = min(now - s["last"], 3 * cfg["interval"]) if s["last"] else 0
         s["checks"] += 1
         s["last"] = now
+        if up:
+            st["on_ts"] = now
+            st["tot_on"] += dt
+        else:
+            st["off_ts"] = now
+            st["tot_off"] += dt
         s["hist"] = (s["hist"] + [round(ms) if up and ms else 0])[-12:]
         if up:
             s["okc"] += 1
@@ -125,6 +133,8 @@ def run_check(d):
             if s["status"] != "EIN":
                 first = s["status"] is None
                 dur = "" if first else "war aus seit " + dur_txt(now - s["since"])
+                if not first:
+                    st["off_dur"] = now - s["since"]
                 s["status"], s["since"] = "EIN", now
                 add_log(ip, device_name(d), "EIN", "Start der Überwachung" if first else dur)
         else:
@@ -133,6 +143,8 @@ def run_check(d):
             if s["status"] != "AUS" and (s["fails"] >= cfg["fails"] or s["status"] is None):
                 first = s["status"] is None
                 dur = "" if first else "war ein seit " + dur_txt(now - s["since"])
+                if not first:
+                    st["on_dur"] = now - s["since"]
                 s["status"], s["since"] = "AUS", now
                 add_log(ip, device_name(d), "AUS", "Start der Überwachung" if first else dur)
     if ip not in ip_name_cache:
@@ -183,6 +195,7 @@ def snapshot():
                 "ms": s.get("ms"),
                 "verf": round(100 * s["okc"] / s["checks"], 1) if s.get("checks") else None,
                 "hist": s.get("hist", []),
+                "since": s.get("since"), "stat": STAT.get(d["ip"], {}),
             })
         return {"devices": devs, "log": log[-300:][::-1], "interval": cfg["interval"],
                 "fails": cfg["fails"], "pfad": DATA_DIR}
@@ -221,6 +234,7 @@ def add_device(text, name=""):
 
 # ---------------------------------------------------------------- Verlauf (Diagramme)
 VERLAUF = os.path.join(DATA_DIR, "verlauf.json")
+STAT = {}   # ip -> zuletzt online/offline, Dauer der letzten Phasen, Summen
 HIST = {"m": {}, "h": {}}                                     # ip -> {bucket: [ok, gesamt, ms_summe, ms_n]}
 TH = {k: {"m": {}, "h": {}} for k in ("pc", "router")}        # bucket -> [rx_summe, tx_summe, n]
 RANGES = {"m": (60, 60, "m", 0), "h": (24, 3600, "h", 0), "d": (7, 86400, "h", 0), "w": (5, 604800, "h", 4 * 86400)}
@@ -268,7 +282,7 @@ def save_hist():
     try:
         with LOCK:
             prune_hist()
-            data = json.dumps({"HIST": HIST, "TH": TH})
+            data = json.dumps({"HIST": HIST, "TH": TH, "STAT": STAT})
         with open(VERLAUF, "w", encoding="utf-8") as f:
             f.write(data)
     except Exception:
@@ -276,6 +290,11 @@ def save_hist():
 
 
 def load_hist():
+    try:
+        with open(VERLAUF, encoding="utf-8") as f:
+            STAT.update(json.load(f).get("STAT", {}))
+    except Exception:
+        pass
     try:
         with open(VERLAUF, encoding="utf-8") as f:
             d = json.load(f)
@@ -465,6 +484,8 @@ button.logc,button.tline{border:0;text-align:left;font:inherit;color:inherit;cur
 button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;width:100%}
 .lrow{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;background:#f3f6fb;border:0;border-radius:10px;padding:10px 14px;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
 .cx{display:flex;justify-content:space-between;font-size:12px;color:var(--mu);margin-top:4px}
+.lt th{text-align:left;color:var(--mu);font-weight:600;font-size:13px;padding:8px 10px;border-bottom:2px solid #e1e8f1}.lt td{padding:10px;border-bottom:1px solid #edf1f6;vertical-align:top;font-size:14px}
+.lt .sm{display:block;color:var(--mu);font-size:12px}.lt .go{color:#0a6638;font-weight:700}.lt .no{color:#9b1c24;font-weight:700}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
 .dev{border-top:6px solid var(--ok);display:flex;flex-direction:column;gap:11px;animation:rise .5s ease-out both}
 .dev.off{border-top-color:var(--bad)}.dev.flash{animation:ring 1.4s ease-out}
@@ -502,6 +523,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 
 <section class="card" id="trf"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Datenverkehr</h2><span class="mu" style="font-size:13px" id="trfinfo"></span></div>
 <div class="row" style="align-items:stretch;gap:18px" id="trfbody"></div></section>
+
+<section class="card" id="lastcard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Zuletzt online / offline</h2>
+<div class="row" style="gap:8px"><label for="lsort" class="mu" style="font-size:14px">Sortieren</label><select id="lsort" class="in" style="width:auto;padding:8px 12px;font-size:14px"><option value="status">Offline zuerst</option><option value="on">Zuletzt online</option><option value="off">Zuletzt offline</option><option value="name">Name</option></select></div></div>
+<div style="overflow-x:auto"><table class="lt" style="width:100%;min-width:940px;border-collapse:collapse"><thead><tr><th>Gerät</th><th>Status</th><th>Zuletzt online</th><th>Online-Dauer</th><th>Zuletzt offline</th><th>Offline-Dauer</th><th>Gesamt online</th><th>Gesamt offline</th></tr></thead><tbody id="lbody"></tbody></table></div>
+<div class="mu" style="font-size:13px;margin-top:8px">Dauer = aktuelle Phase, falls das Gerät gerade so ist, sonst die letzte abgeschlossene Phase. „Gesamt“ zählt ab dem ersten Start der Überwachung.</div></section>
 
 <section class="card" id="chartcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><h2>Verlauf</h2>
 <div class="row" style="gap:8px"><select id="cdev" class="in" style="width:auto;padding:8px 12px;font-size:14px" aria-label="Gerät"></select><span id="crng" class="row" style="gap:6px"></span></div></div>
@@ -639,7 +665,22 @@ async function openLog(ip){LOGALL=(await (await fetch('/api/log')).json()).log;
  $('#lvdev').value=ip||'';$('#lvev').value='';$('#lvq').value='';renderLog();$('#lv').style.display='flex'}
 ['#lvdev','#lvev'].forEach(i=>$(i).onchange=renderLog);$('#lvq').oninput=renderLog;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#lv').style.display='none'});
-async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl()}catch(e){}}
+
+function fd(sec){sec=Math.max(0,Math.floor(sec));const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60),x=sec%60;return d?d+' d '+h+' Std':h?h+' Std '+m+' Min':m?m+' Min '+x+' s':x+' s'}
+function ft(ts){return new Date(ts*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+function ago(ts){return 'vor '+fd(Date.now()/1000-ts)}
+function renderLast(){if(!S)return;const now=Date.now()/1000,mode=$('#lsort').value;
+ const rows=S.devices.map(d=>{const st=d.stat||{},up=d.status==='EIN',dn=d.status==='AUS',cur=d.since?now-d.since:0;
+  return {d,name:(d.name||d.auto||d.ip),on:up?now:(st.on_ts||0),off:dn?now:(st.off_ts||0),rank:dn?0:up?1:2,
+   cOn:up?'<span class="go">jetzt online</span>':st.on_ts?ft(st.on_ts)+'<span class="sm">'+ago(st.on_ts)+'</span>':'<span class="mu">noch nie gesehen</span>',
+   dOn:up?'<b>'+fd(cur)+'</b><span class="sm">läuft</span>':st.on_dur?fd(st.on_dur)+'<span class="sm">letzte Phase</span>':'–',
+   cOff:dn?'<span class="no">jetzt offline</span>':st.off_ts?ft(st.off_ts)+'<span class="sm">'+ago(st.off_ts)+'</span>':'<span class="mu">noch nie</span>',
+   dOff:dn?'<b>'+fd(cur)+'</b><span class="sm">läuft</span>':st.off_dur?fd(st.off_dur)+'<span class="sm">letzte Phase</span>':'–',
+   tOn:fd(st.tot_on||0),tOff:fd(st.tot_off||0)}});
+ rows.sort((a,b)=>mode==='name'?a.name.localeCompare(b.name):mode==='on'?b.on-a.on:mode==='off'?b.off-a.off:a.rank-b.rank||a.name.localeCompare(b.name));
+ $('#lbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.name)}</b><span class="sm mono">${esc(r.d.ip)}</span></td><td><span class="${r.d.status==='AUS'?'no':'go'}">${r.d.status||'…'}</span></td><td>${r.cOn}</td><td>${r.dOn}</td><td>${r.cOff}</td><td>${r.dOff}</td><td>${r.tOn}</td><td>${r.tOff}</td></tr>`).join('')||'<tr><td colspan="8" class="mu">Noch keine Geräte.</td></tr>'}
+$('#lsort').onchange=renderLast;
+async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl();renderLast()}catch(e){}}
 function kv(o){return Object.entries(o||{}).map(([k,v])=>'<span class="mu">'+esc(k)+':</span> '+esc(v)).join('<br>')}
 async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+' aus …</div>';$('#extra').scrollIntoView({behavior:'smooth'});
  const d=await (await fetch('/api/scan?ip='+ip)).json();if(d.fehler){$('#extra').innerHTML='<div class="card" style="color:#9b1c24">'+esc(d.fehler)+'</div>';return}
