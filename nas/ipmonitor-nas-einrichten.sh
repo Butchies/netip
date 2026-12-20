@@ -21,6 +21,9 @@ for p in python3 /usr/bin/python3 /opt/bin/python3; do
 done
 [ -z "$PY" ] && { echo "Python 3 nicht gefunden"; exit 1; }
 
+if [ -s "$TMP" ]; then
+    echo "Paket liegt schon in $TMP, kein Download noetig."
+else
 echo "Lade Paket ..."
 # Download mit Pruefung der Zertifikate. Das NAS-Python findet sein Zertifikatsbuendel manchmal nicht, dann bekannte Orte probieren.
 for ca in "" /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt /usr/local/modules/python39/ssl/cert.pem; do
@@ -33,7 +36,8 @@ open(sys.argv[2], 'wb').write(d); print('Geladen: %d Bytes' % len(d))
 " "$URL" "$TMP" 2>/dev/null; then OK=1; break; fi
     fi
 done
-[ -z "$OK" ] && { echo "Download fehlgeschlagen (Zertifikate). Datei $URL am PC laden und per WinSCP nach $TMP kopieren, dann Skript erneut starten."; [ -f "$TMP" ] || exit 1; }
+[ -z "$OK" ] && { echo "Download fehlgeschlagen (Zertifikate). Bitte NAS-einrichten.bat aus dem Paket am PC benutzen."; exit 1; }
+fi
 
 mkdir -p "$DEST"
 APP="$DEST/ipmonitor"

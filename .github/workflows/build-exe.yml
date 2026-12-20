@@ -48,6 +48,8 @@ jobs:
           python3 -m py_compile nas/build/ipmonitor/app/monitor_core.py
           tar -czf ipmonitor-nas-ordner.tar.gz -C nas/build ipmonitor
           cp nas/INSTALL-NAS.txt INSTALL-NAS.txt
+          mkdir -p zip && cp ipmonitor-nas-ordner.tar.gz nas/windows/NAS-einrichten.bat nas/windows/LIES-MICH.txt zip/
+          (cd zip && zip -q ../IP-Monitor-NAS-Paket.zip *)
       - name: NAS-App (.bin) mit dem WD-Community-Werkzeug bauen
         continue-on-error: true
         run: docker run --rm -v "$GITHUB_WORKSPACE:/work" debian:bookworm sh /work/nas/build_bin.sh
@@ -56,6 +58,7 @@ jobs:
           name: nas
           path: |
             ipmonitor-nas-ordner.tar.gz
+            IP-Monitor-NAS-Paket.zip
             INSTALL-NAS.txt
             bin/*.bin
           if-no-files-found: warn

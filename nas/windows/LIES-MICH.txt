@@ -1,0 +1,9 @@
+IP Monitor auf dem NAS einrichten (ohne Internet auf dem NAS)
+
+1. Dieses ZIP am PC entpacken (Rechtsklick -> Alle extrahieren).
+2. SSH muss am NAS eingeschaltet sein.
+3. NAS-einrichten.bat doppelklicken, IP-Adresse des NAS eingeben, Benutzer (Enter = sshd), Passwort eingeben.
+4. Am Ende im Browser http://<NAS-IP>:8766/ oeffnen und den Zugangscode festlegen (einmalig, mindestens 8 Zeichen).
+
+Ein-/Ausschalten per SSH:  sh <Ordner>/ipmonitor/stop.sh  bzw. start.sh  (Ordner zeigt die Einrichtung am Ende an).
+Nicht auf echter NAS-Hardware getestet.
