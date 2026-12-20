@@ -23,6 +23,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** IP Monitor fuers Handy: eigene Oberflaeche (Start, Anmeldung, Fehlerseite), alle Daten kommen vom Server. */
@@ -201,7 +202,7 @@ public class MainActivity extends Activity {
         loginMsg = text("", 14, Color.parseColor("#E5384A"), true);
         loginMsg.setPadding(0, dp(10), 0, dp(4));
         Button go = button("Verbinden", true);
-        TextView hint = text("Zu Hause: http://192.168.178.25:8766/   Unterwegs: deine Internet-Adresse", 13, MUTED, false);
+        TextView hint = text("Zu Hause: mit dem WLAN verbinden (nicht Mobilfunk) und http://192.168.178.25:8766/ nutzen. Unterwegs: deine Internet-Adresse.", 13, MUTED, false);
         hint.setPadding(0, dp(14), 0, 0);
         l.addView(t);
         l.addView(sub);
@@ -215,9 +216,13 @@ public class MainActivity extends Activity {
         go.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { saveLogin(); }
         });
-        l.setVisibility(View.GONE);
-        login = l;
-        root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(BG);
+        sv.addView(l, new FrameLayout.LayoutParams(-1, -2));
+        sv.setVisibility(View.GONE);
+        login = sv;
+        root.addView(sv, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void buildSplash() {
