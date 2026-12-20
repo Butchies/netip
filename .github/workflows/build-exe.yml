@@ -51,6 +51,7 @@ jobs:
       - name: NAS-App (.bin) mit dem WD-Community-Werkzeug bauen
         continue-on-error: true
         run: |
+          sudo apt-get update
           sudo apt-get install -y libxml2 openssl
           git clone --depth 1 https://github.com/JediNite/wdpksrc /tmp/wdpksrc
           cp -r nas/build/ipmonitor /tmp/wdpksrc/wdpk/ipmonitor
