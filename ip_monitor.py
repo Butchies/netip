@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 
+import funk
 import gui_kit as K
 import monitor_core as core
 import sounds
@@ -828,6 +829,180 @@ class NeuPage(Page):
         self.lst.sync(items, lambda x: x["key"])
 
 
+# ---------------------------------------------------------------- Seite: Funk-Umgebung (WLAN + Bluetooth)
+class FunkRow(ctk.CTkFrame):
+    def __init__(self, master, d, app):
+        super().__init__(master, fg_color="white", corner_radius=14, border_width=1, border_color=C["line"])
+        self.app, self.d, self.cur = app, d, None
+        self.grid_columnconfigure(2, weight=1)
+        self.typ = badge(self, "WLAN", "white", C["blue"], 11)
+        self.typ.grid(row=0, column=0, rowspan=2, padx=(14, 8), pady=12)
+        self.bd = badge(self, "NEU", "white", C["warn"], 10)
+        self.bar = ctk.CTkProgressBar(self, width=70, height=8, progress_color=C["blue"], fg_color=C["sky2"])
+        self.bar.grid(row=0, column=1, rowspan=2, padx=6)
+        self.n = label(self, "", 14, "bold", anchor="w")
+        self.n.grid(row=0, column=2, sticky="sw", pady=(9, 0), padx=6)
+        self.s = label(self, "", 11, color=C["mu"], anchor="w")
+        self.s.grid(row=1, column=2, sticky="nw", pady=(0, 9), padx=6)
+        self.sig = label(self, "", 12, "bold", color=C["blue2"], anchor="e", justify="right")
+        self.sig.grid(row=0, column=3, rowspan=2, padx=10)
+        self.w = button(self, "Überwachen", self.toggle, "soft", width=112, height=32)
+        self.w.grid(row=0, column=4, rowspan=2, padx=4)
+        self.g = button(self, "Gesehen", lambda: app.funk.ack(self.d["key"]) or app.refresh_funk(), "primary", width=84, height=32)
+        self.x = button(self, "✕", self.forget, "white", width=34, height=32)
+        self.x.grid(row=0, column=6, rowspan=2, padx=(4, 12))
+        self.n.bind("<Button-1>", lambda e: self.rename())
+
+    def toggle(self):
+        self.app.funk.watch(self.d["key"], not self.d["watch"])
+        self.app.refresh_funk()
+
+    def forget(self):
+        self.app.funk.vergessen(self.d["key"])
+        self.app.refresh_funk()
+
+    def rename(self):
+        dlg = ctk.CTkInputDialog(text="Name für dieses Gerät:", title="Umbenennen")
+        v = dlg.get_input()
+        if v is not None:
+            self.app.funk.rename(self.d["key"], v)
+            self.app.refresh_funk()
+
+    def update(self, d):
+        self.d = d
+        t = (d["anzeige"], d["in_range"], d["rssi"], d["watch"], d["neu"], d["vendor"])
+        if t == self.cur:
+            return
+        self.cur = t
+        self.typ.configure(text="WLAN" if d["typ"] == "wlan" else "BT", fg_color=C["blue"] if d["typ"] == "wlan" else "#7A5CFF")
+        self.n.configure(text=d["anzeige"])
+        info = [d["mac"]]
+        if d["vendor"]:
+            info.append(d["vendor"])
+        if d.get("kanal"):
+            info.append("Kanal " + d["kanal"])
+        if d.get("sicher"):
+            info.append(d["sicher"])
+        self.s.configure(text="  ·  ".join(info))
+        if d["in_range"]:
+            self.bar.set(funk.staerke_prozent(d["rssi"]) / 100)
+            self.bar.configure(progress_color=C["ok"] if d["rssi"] is not None and d["rssi"] > -65 else C["blue"])
+            self.sig.configure(text=f"{d['rssi']} dBm\n{funk.entfernung_text(d['rssi'], d['typ'])}", text_color=C["blue2"])
+        else:
+            self.bar.set(0)
+            self.sig.configure(text="außer Reichweite\nzuletzt " + time.strftime("%d.%m. %H:%M", time.localtime(d.get("last", 0))) if d.get("last") else "außer Reichweite", text_color=C["mu"])
+        self.w.configure(text="✓ Überwacht" if d["watch"] else "Überwachen", fg_color=C["blue"] if d["watch"] else C["sky"],
+                         text_color="white" if d["watch"] else C["blue2"])
+        if d["neu"]:
+            self.bd.place(x=60, y=4)
+            self.g.grid(row=0, column=5, rowspan=2, padx=4)
+        else:
+            self.bd.place_forget()
+            self.g.grid_forget()
+
+
+class FunkPage(Page):
+    title, subtitle = "Funk-Umgebung", "WLAN-Netze und Bluetooth-Geräte in Reichweite – auch ohne Verbindung. Läuft nur auf diesem PC."
+
+    def build(self):
+        f = self.app.funk
+        top = card(self.body)
+        top.pack(fill="x", pady=7, padx=4)
+        r1 = ctk.CTkFrame(top, fg_color="transparent")
+        r1.pack(fill="x", padx=20, pady=(16, 6))
+        self.sw = ctk.CTkSwitch(r1, text="Automatisch überwachen", command=self.set_auto, progress_color=C["blue"], font=font(14, "bold"), text_color=C["ink"])
+        self.sw.pack(side="left")
+        if f.cfg["auto"]:
+            self.sw.select()
+        self.iv = seg(r1, ["30 Sek.", "1 Min.", "5 Min."], self.set_iv, 240)
+        self.iv.set({30: "30 Sek.", 60: "1 Min.", 300: "5 Min."}.get(f.cfg["intervall"], "30 Sek."))
+        self.iv.pack(side="right")
+        label(r1, "Prüfung alle", 12, color=C["mu"]).pack(side="right", padx=8)
+        r2 = ctk.CTkFrame(top, fg_color="transparent")
+        r2.pack(fill="x", padx=20, pady=(0, 6))
+        self.cw = ctk.CTkCheckBox(r2, text="WLAN-Netze", command=self.set_types, fg_color=C["blue"], font=font(13), text_color=C["ink"])
+        self.cb = ctk.CTkCheckBox(r2, text="Bluetooth", command=self.set_types, fg_color=C["blue"], font=font(13), text_color=C["ink"])
+        for c, k in ((self.cw, "wlan"), (self.cb, "ble")):
+            if f.cfg[k]:
+                c.select()
+            c.pack(side="left", padx=(0, 18))
+        self.scanb = button(r2, "Jetzt suchen", self.scan_now, "primary", width=130, height=34)
+        self.scanb.pack(side="right")
+        lib = sounds.library()
+        self.tonmap = {n: i for i, n in lib}
+        names = ["Kein Ton"] + [n for _, n in lib]
+        self.ton = ctk.CTkOptionMenu(r2, values=names, command=self.set_ton, width=210, fg_color=C["sky"], button_color=C["blue"],
+                                     text_color=C["ink"], dropdown_font=font(12), font=font(12))
+        self.ton.set(sounds.label(f.cfg["ton"]) if f.cfg["ton"] else "Kein Ton")
+        self.ton.pack(side="right", padx=8)
+        label(r2, "Alarmton", 12, color=C["mu"]).pack(side="right")
+        self.st = label(top, "", 12, color=C["mu"], anchor="w", justify="left", wraplength=820)
+        self.st.pack(fill="x", padx=20, pady=(0, 14))
+        bar = ctk.CTkFrame(self.body, fg_color="transparent")
+        bar.pack(fill="x", padx=4, pady=(4, 6))
+        self.f = seg(bar, ["WLAN", "Bluetooth", "Überwacht", "Neu", "Alle"], lambda v: self.refresh(), 440)
+        self.f.set("WLAN")
+        self.f.pack(side="left")
+        button(bar, "Alle bestätigen", lambda: (f.ack(), self.refresh()), "soft", width=130, height=34).pack(side="right", padx=4)
+        self.box = ctk.CTkFrame(self.body, fg_color="transparent")
+        self.box.pack(fill="x", padx=4)
+        self.lst = RowList(self.box, lambda p, d: FunkRow(p, d, self.app), "Noch nichts gefunden. „Jetzt suchen“ drücken.")
+        c = self.section("Ereignisse", "Neu entdeckte Funkgeräte und Überwachte, die in Reichweite kommen oder weg sind.")
+        self.evbox = c.inner
+        self.evl = label(c.inner, "", 12, anchor="w", justify="left", wraplength=820)
+        self.evl.pack(fill="x")
+        self.tick()
+
+    def set_auto(self):
+        self.app.funk.set_cfg(auto=bool(self.sw.get()))
+        if self.sw.get():
+            self.scan_now()
+
+    def set_iv(self, v):
+        self.app.funk.set_cfg(intervall={"30 Sek.": 30, "1 Min.": 60, "5 Min.": 300}[v])
+
+    def set_types(self):
+        self.app.funk.set_cfg(wlan=bool(self.cw.get()), ble=bool(self.cb.get()))
+
+    def set_ton(self, name):
+        sid = self.tonmap.get(name, "")
+        self.app.funk.set_cfg(ton=sid)
+        if sid:
+            sounds.play(sid)
+
+    def scan_now(self):
+        if self.app.funk.scanning:
+            return
+        self.scanb.configure(text="Suche läuft …", state="disabled")
+        self.app.bg(self.app.funk.scan_once, lambda r: (self.scanb.configure(text="Jetzt suchen", state="normal"), self.refresh()))
+
+    def tick(self):
+        try:
+            if self.winfo_exists():
+                if self.winfo_ismapped():
+                    self.refresh()
+                self.after(1500, self.tick)
+        except tk.TclError:
+            pass
+
+    def refresh(self):
+        f = self.app.funk
+        art = {"WLAN": "wlan", "Bluetooth": "ble", "Überwacht": "watch", "Neu": "neu", "Alle": None}[self.f.get()]
+        items = f.items(art)
+        self.lst.empty.configure(text="Nichts in dieser Liste. „Jetzt suchen“ drücken oder die automatische Überwachung einschalten.")
+        self.lst.sync(items, lambda x: x["key"])
+        st = []
+        for k, n in (("wlan", "WLAN"), ("ble", "Bluetooth")):
+            if f.status[k] not in ("", funk.STATUS_OK):
+                st.append(f"{n}: {f.status[k]}")
+        last = time.strftime("%H:%M:%S", time.localtime(f.last_scan)) if f.last_scan else "noch nicht"
+        n_in = sum(1 for d in f.dev.values() if d["in_range"])
+        self.st.configure(text=f"Letzte Suche: {last}  ·  {n_in} Geräte in Reichweite" + ("\n" + "\n".join(st) if st else "") +
+                          "\nDie Entfernung ist nur eine grobe Schätzung aus der Signalstärke.")
+        ev = f.events[-12:][::-1]
+        self.evl.configure(text="\n".join(f"{e['zeit'][5:16]}   {e['art']:<4}  {'WLAN' if e['typ'] == 'wlan' else 'BT  '}  {e['name']}  –  {e['text']}" for e in ev) or "Noch keine Ereignisse.")
+
+
 # ---------------------------------------------------------------- Seite: Toene & Prioritaet
 class SoundPicker(ctk.CTkFrame):
     """Auswahlfeld fuer einen Ton + Probehoer-Knopf."""
@@ -1456,7 +1631,7 @@ def tray_image(color, dot=None):
     return im
 
 
-NAV = [("dash", "⌂", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage),
+NAV = [("dash", "⌂", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage), ("funk", "✺", "Funk-Umgebung", FunkPage),
        ("hist", "◷", "Verlauf", HistoryPage), ("log", "≡", "Protokoll", LogPage), ("sound", "♪", "Töne & Priorität", SoundPage),
        ("set", "⚙", "Einstellungen", SettingsPage)]
 
@@ -1484,6 +1659,9 @@ class App(ctk.CTk):
         self.conn_ok, self.poke = None, threading.Event()
         self.ctrl_srv = None
         sounds.init(DATA_DIR)
+        self.funk = funk.Funk(DATA_DIR)
+        self.funk.on_event = lambda e: self.q.put(("funk", e))
+        self.funk.start()
         self.start_engine()
         self.build_ui()
         self.toast_w = Toast(self)
@@ -1601,6 +1779,8 @@ class App(ctk.CTk):
             old.grid_forget()
         self.cur = name
         pg = self.pages[name]
+        if name == "funk":
+            self.navb["funk"].configure(text="  ✺   Funk-Umgebung")
         pg.grid(row=0, column=0, sticky="nsew")
         pg.refresh()
         for k, b in self.navb.items():
@@ -1614,6 +1794,11 @@ class App(ctk.CTk):
             except tk.TclError:
                 pass
         K.ANIM.tween(0.28, mv)
+
+    def refresh_funk(self):
+        pg = self.pages.get("funk")
+        if pg:
+            pg.refresh()
 
     def toast(self, text, bad=False):
         self.toast_w.show(text, bad)
@@ -1683,6 +1868,13 @@ class App(ctk.CTk):
                         it[1](it[2])
                     except Exception as e:
                         print("Fehler:", e, file=sys.stderr)
+                elif it[0] == "funk":
+                    e = it[1]
+                    self.toast(f"Funk: {e['name']} – {e['text']}", e["art"] == "WEG")
+                    if self.funk.cfg["ton"]:
+                        self.play(self.funk.cfg["ton"])
+                    if self.cur != "funk":
+                        self.navb["funk"].configure(text="  ✺   Funk-Umgebung   ●")
                 elif it[0] == "data":
                     self.D[it[1]] = it[2]
                     changed.add(it[1])
@@ -1826,6 +2018,7 @@ class App(ctk.CTk):
         try:
             core.save_hist()
             core.STOP.set()
+            self.funk.shutdown()
         except Exception:
             pass
         try:

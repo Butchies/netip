@@ -32,3 +32,9 @@ Siehe [`nas/INSTALL-NAS.txt`](nas/INSTALL-NAS.txt). Paketordner in `nas/ipmonito
 
 ## Hinweis
 Nur für eigene Geräte und Netzwerke verwenden. Der Zugangscode wird bei HTTP unverschlüsselt übertragen. Für Zugriff übers Internet HTTPS oder ein privates Netz wie Tailscale verwenden. Von außen sind über eine IP keine besuchten Webseiten sichtbar.
+
+## Funk-Umgebung (WLAN und Bluetooth)
+
+Der Reiter „Funk-Umgebung“ zeigt WLAN-Netze und Bluetooth-Geräte in Reichweite, auch ohne Verbindung, mit Signalstärke, grober Entfernung, Hersteller und Kanal.
+Neue Funkgeräte werden gemeldet, einzelne Geräte lassen sich überwachen (Meldung und Ton bei „in Reichweite“ / „außer Reichweite“).
+Läuft nur im PC-Programm mit WLAN-/Bluetooth-Adapter, nicht auf dem NAS. Geräte, die nur suchen und nichts aussenden, sind nicht sichtbar.
