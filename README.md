@@ -37,4 +37,4 @@ Nur für eigene Geräte und Netzwerke verwenden. Der Zugangscode wird bei HTTP u
 
 Der Reiter „Funk-Umgebung“ zeigt WLAN-Netze und Bluetooth-Geräte in Reichweite, auch ohne Verbindung, mit Signalstärke, grober Entfernung, Hersteller und Kanal.
 Neue Funkgeräte werden gemeldet, einzelne Geräte lassen sich überwachen (Meldung und Ton bei „in Reichweite“ / „außer Reichweite“).
-Läuft nur im PC-Programm mit WLAN-/Bluetooth-Adapter, nicht auf dem NAS. Geräte, die nur suchen und nichts aussenden, sind nicht sichtbar.
+Gesucht wird nur vom PC-Programm (mit WLAN-/Bluetooth-Adapter). Das NAS speichert und überwacht, die Handy-App sucht nie. Geräte, die nur suchen und nichts aussenden, sind nicht sichtbar.

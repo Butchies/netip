@@ -906,7 +906,7 @@ class FunkRow(ctk.CTkFrame):
 
 
 class FunkPage(Page):
-    title, subtitle = "Funk-Umgebung", "WLAN-Netze und Bluetooth-Geräte in Reichweite – auch ohne Verbindung. Alles läuft über den Server (NAS), PC und Handy liefern die Funde."
+    title, subtitle = "Funk-Umgebung", "WLAN-Netze und Bluetooth-Geräte in Reichweite – auch ohne Verbindung. Alles läuft über den Server (NAS), der PC liefert die Funde."
 
     def build(self):
         top = card(self.body)
@@ -946,6 +946,7 @@ class FunkPage(Page):
         self.f.set("WLAN")
         self.f.pack(side="left")
         button(bar, "Alle bestätigen", lambda: self.app.funk_act("ack"), "soft", width=130, height=34).pack(side="right", padx=4)
+        button(bar, "Liste leeren", self.leeren, "soft", width=110, height=34).pack(side="right", padx=4)
         self.katf = ctk.CTkOptionMenu(bar, values=["Alle Kategorien"] + funk.KATEGORIEN, command=lambda v: self.refresh(), width=190, height=34, fg_color=C["sky"],
                                       button_color=C["blue"], text_color=C["ink"], dropdown_font=font(12), font=font(12))
         self.katf.pack(side="right", padx=8)
@@ -960,6 +961,10 @@ class FunkPage(Page):
 
     def cfg(self):
         return (self.app.D.get("funk") or {}).get("cfg", {})
+
+    def leeren(self):
+        if messagebox.askyesno("Liste leeren", "Alle gefundenen WLAN- und Bluetooth-Geräte und die Ereignisse löschen?\nDer nächste Suchlauf beginnt neu, danach werden nur noch neue Geräte als NEU gemeldet."):
+            self.app.funk_act("leeren")
 
     def set_auto(self):
         self.app.funk_act("cfg", None, {"auto": bool(self.sw.get())})

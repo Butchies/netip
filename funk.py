@@ -358,6 +358,9 @@ class Funk:
                     d["kat_user"] = w
                 else:
                     d.pop("kat_user", None)                # leer = wieder automatisch
+            elif a == "leeren":                      # alles Gefundene verwerfen, neue Basis beim naechsten Scan
+                self.dev, self.events, self.quellen = {}, [], {}
+                self.baseline = {"wlan": False, "ble": False}
             elif a == "vergessen" and key:
                 self.dev.pop(key, None)
             elif a == "cfg" and isinstance(b.get("wert"), dict):
