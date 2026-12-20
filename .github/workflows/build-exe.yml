@@ -21,11 +21,15 @@ jobs:
         run: python -m pip install --upgrade pyinstaller customtkinter pystray pillow
       - name: Selbsttest (Module laden)
         run: python -c "import monitor_core, sounds, gui_kit, ip_monitor; print('Version', monitor_core.VERSION)"
+      - name: Pfad der Designdateien merken
+        run: echo "CTK_ASSETS=$(python tools/ctk_assets.py)" >> $env:GITHUB_ENV
       - name: Programm bauen (PyInstaller)
         run: >
           python -m PyInstaller --onefile --noconsole --name IP-Monitor --icon icon.ico
           --collect-all customtkinter --hidden-import pystray._win32 --hidden-import PIL._tkinter_finder
-          --add-data "icon.ico;." --clean ip_monitor.py
+          --add-data "icon.ico;." --add-data "$env:CTK_ASSETS;customtkinter/assets" --clean ip_monitor.py
+      - name: Pruefen, ob die Designdateien im Programm stecken
+        run: python tools/check_exe.py dist/IP-Monitor.exe
       - name: Installer bauen (Inno Setup)
         run: |
           choco install innosetup -y --no-progress
