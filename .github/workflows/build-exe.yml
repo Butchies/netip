@@ -63,8 +63,29 @@ jobs:
             bin/*.bin
           if-no-files-found: warn
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: APK bauen
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk IP-Monitor.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: IP-Monitor.apk
+
   release:
-    needs: [windows, nas]
+    needs: [windows, nas, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -82,3 +103,4 @@ jobs:
             out/windows/*
             out/nas/*
             out/nas/bin/*
+            out/android/*
