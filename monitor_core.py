@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 import geraet_auslesen as ga
 
-VERSION = "2.0.0"
+VERSION = "2.0.17"
 HOST, PORT = "127.0.0.1", 8766
 TOKEN = ""                      # leer = kein Passwortschutz (nur fuer lokalen Betrieb gedacht)
 DATA_DIR = os.environ.get("IPM_DATA") or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
@@ -764,24 +764,23 @@ def traffic_loop():
 
 HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/icon.png"><meta name="theme-color" content="#2f6bff">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>IP Monitor</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&family=DM+Mono:wght@400;500&display=swap">
 <style>
-:root{--ac:#3b4cca;--tx:#14202e;--mu:#4a5b70;--ok:#16a05a;--bad:#d93a43;--bd:#cbd6e3}
-*{box-sizing:border-box}body{margin:0;background:#e9eff6;color:var(--tx);font:15px 'Plus Jakarta Sans',system-ui,Segoe UI,sans-serif}
-body.vc{background-color:#e9eff6;background-image:linear-gradient(rgba(59,76,202,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(59,76,202,.07) 1px,transparent 1px);background-size:36px 36px}
+:root{--ac:#2f6bff;--tx:#0f1f3d;--mu:#5b6b86;--ok:#12a150;--bad:#e5384a;--bd:#dce6f7}
+*{box-sizing:border-box}body{margin:0;background:#f3f7fd;color:var(--tx);font:15px 'Segoe UI','Open Sans',Roboto,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+body.vc{background-color:#f3f7fd;background-image:linear-gradient(rgba(47,107,255,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(47,107,255,.06) 1px,transparent 1px);background-size:36px 36px}
 body.vb .only-c,body.vc .only-b{display:none!important}
 main{max-width:1280px;margin:0 auto;padding:24px 28px 44px;display:flex;flex-direction:column;gap:22px}
 button,input,textarea{font-family:inherit}
 .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
-.card{background:#fff;border-radius:20px;padding:22px;box-shadow:0 6px 24px rgba(20,32,46,.07)}
+.card{background:#fff;border-radius:18px;padding:20px;border:1px solid #dce6f7;box-shadow:0 8px 26px rgba(47,107,255,.08)}
 h1{margin:0;font-size:27px;font-weight:800;letter-spacing:-.02em}h2{margin:0;font-size:19px;font-weight:800}
 .mu{color:var(--mu)}.mono{font-family:'DM Mono',ui-monospace,monospace}
 .pill{padding:8px 16px;border-radius:99px;font-weight:700}
 .btn{background:var(--ac);color:#fff;border:0;border-radius:12px;padding:0 24px;min-height:48px;font-size:16px;font-weight:800;cursor:pointer}
-.btn:disabled{opacity:.5;cursor:default}.btn2{background:#eef1fb;color:#2c3bb0;border:0;border-radius:12px;padding:0 16px;min-height:44px;font-size:14px;font-weight:700;cursor:pointer}
-.lnk{background:none;border:0;color:#2c3bb0;text-decoration:underline;cursor:pointer;font-size:14px;min-height:44px;padding:0 6px}
+.btn:disabled{opacity:.5;cursor:default}.btn2{background:#e8f0ff;color:#1e4fd8;border:0;border-radius:12px;padding:0 16px;min-height:44px;font-size:14px;font-weight:700;cursor:pointer}
+.lnk{background:none;border:0;color:#1e4fd8;text-decoration:underline;cursor:pointer;font-size:14px;min-height:44px;padding:0 6px}
 .lnk.red{color:#a61e25}
-textarea,.in{width:100%;border:2px solid var(--bd);border-radius:14px;padding:12px 14px;font-size:16px;color:var(--tx);background:#f7f9fc}
+textarea,.in{width:100%;border:2px solid var(--bd);border-radius:14px;padding:12px 14px;font-size:16px;color:var(--tx);background:#f3f7fd}
 textarea{font-family:'DM Mono',monospace;resize:vertical}
 .step{display:flex;gap:14px}.num{flex:none;width:30px;height:30px;border-radius:50%;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800}
 .pv{min-height:44px;padding:0 18px;border-radius:99px;border:2px solid var(--bd);background:#fff;color:var(--tx);font-weight:700;font-size:15px;cursor:pointer}
@@ -791,15 +790,15 @@ textarea{font-family:'DM Mono',monospace;resize:vertical}
 .seg button[aria-pressed=true]{background:var(--ac);color:#fff}
 .radar{position:relative;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle,#f3f6fb,#e4ebf5);border:2px solid var(--bd);overflow:hidden;margin:0 auto}
 .radar .rg{position:absolute;border-radius:50%;border:1.5px dashed #b5c4d8}
-.sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(59,76,202,0) 0deg,rgba(59,76,202,.28) 70deg,rgba(59,76,202,0) 72deg);animation:spin 4.5s linear infinite}
+.sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(47,107,255,0) 0deg,rgba(47,107,255,.28) 70deg,rgba(47,107,255,0) 72deg);animation:spin 4.5s linear infinite}
 .bl{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%}
 .bl i{position:absolute;inset:0;border-radius:50%;background:inherit;animation:blip 2.2s ease-out infinite}
-.tb{flex:1 1 320px;min-width:0;background:#f3f6fb;border-radius:14px;padding:14px 16px}.tb h3{margin:0 0 8px;font-size:15px}
+.tb{flex:1 1 320px;min-width:0;background:#f3f7fd;border-radius:14px;padding:14px 16px}.tb h3{margin:0 0 8px;font-size:15px}
 .tc{display:flex;align-items:flex-end;gap:2px;height:42px}.tc i{flex:1;border-radius:2px 2px 0 0;min-height:2px;background:var(--ac)}.tc.up i{background:#0d9488}
 .big{font-size:24px;font-weight:800}
-button.logc,button.tline{border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}button.logc:hover,.lrow:hover{outline:2px solid #c5ccf3}
+button.logc,button.tline{border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}button.logc:hover,.lrow:hover{outline:2px solid #d5e4ff}
 button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;width:100%}
-.lrow{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;background:#f3f6fb;border:0;border-radius:10px;padding:10px 14px;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
+.lrow{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;background:#f3f7fd;border:0;border-radius:10px;padding:10px 14px;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
 .cx{display:flex;justify-content:space-between;font-size:12px;color:var(--mu);margin-top:4px}
 .lt th{text-align:left;color:var(--mu);font-weight:600;font-size:13px;padding:8px 10px;border-bottom:2px solid #e1e8f1}.lt td{padding:10px;border-bottom:1px solid #edf1f6;vertical-align:top;font-size:14px}
 .lt .sm{display:block;color:var(--mu);font-size:12px}.lt .go{color:#0a6638;font-weight:700}.lt .no{color:#9b1c24;font-weight:700}
@@ -809,7 +808,7 @@ button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;w
 @media(max-width:700px){.nrow{grid-template-columns:auto minmax(0,1fr)}.nrow>:nth-child(n+3){grid-column:1/-1}}
 .rgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px}
 .cell{display:flex;flex-direction:column;gap:2px;border:2px solid #bfe8d2;background:#fff;border-radius:12px;padding:9px 11px;cursor:pointer;position:relative;min-height:84px}
-.cell.free{background:#f3f6fb;border-color:transparent;color:var(--mu)}.cell.sel{border-color:var(--ac);background:#eef1fb}.cell.mon{background:#e9f7ef;border-color:#9ad9b8;cursor:default}
+.cell.free{background:#f3f7fd;border-color:transparent;color:var(--mu)}.cell.sel{border-color:var(--ac);background:#eef1fb}.cell.mon{background:#e9f7ef;border-color:#9ad9b8;cursor:default}
 .cell input{width:18px;height:18px;margin:0;accent-color:var(--ac)}.cell .top{display:flex;align-items:center;gap:8px}.cell .top b{font-size:17px}
 .cell .nm{font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cell .sm{font-size:11px;color:var(--mu)}
 .cell .tag{position:absolute;right:8px;top:8px;font-size:11px;font-weight:700;background:#d4f3e2;color:#0a6638;border-radius:99px;padding:2px 8px}
@@ -819,7 +818,7 @@ button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;w
 .dev.off{border-top-color:var(--bad)}.dev.flash{animation:ring 1.4s ease-out}
 .bdg{font-weight:800;padding:5px 14px;border-radius:99px;font-size:14px;background:#d4f3e2;color:#0a6638}.off .bdg{background:#fcd9db;color:#9b1c24}
 .sp{display:flex;align-items:flex-end;gap:3px;height:36px}.sp span{flex:1;border-radius:3px;background:var(--ok);transform-origin:bottom;animation:grow .6s ease-out}.off .sp span{background:var(--bad);opacity:.4}
-.logc{flex:1 1 230px;background:#f3f6fb;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:2px;animation:rise .4s ease-out}
+.logc{flex:1 1 230px;background:#f3f7fd;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:2px;animation:rise .4s ease-out}
 .map{position:relative;width:640px;height:470px;margin:0 auto}
 .ln{position:absolute;left:320px;top:235px;height:2px;transform-origin:0 50%;background-size:24px 2px;animation:dash 1.2s linear infinite;opacity:.7}
 .hub{position:absolute;left:284px;top:199px;width:72px;height:72px;border-radius:50%;background:#eef1fb;border:2px solid var(--ac);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:var(--ac);animation:hub 2.6s ease-out infinite}
@@ -828,26 +827,33 @@ button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;w
 .nd.u{display:flex;flex-direction:column-reverse;align-items:center}.nd.u .mono{margin:0 0 5px!important}
 .nd.off b{background:var(--bad);animation:flick 1.1s infinite}
 .stat{background:#fff;border-radius:16px;padding:16px;box-shadow:0 6px 24px rgba(20,32,46,.07)}.stat div:first-child{font-size:28px;font-weight:800;white-space:nowrap}
-.term{background:#f3f6fb;border:1px solid var(--bd);border-radius:14px;padding:14px 16px;font:13px 'DM Mono',monospace;display:flex;flex-direction:column;gap:7px}
+.term{background:#f3f7fd;border:1px solid var(--bd);border-radius:14px;padding:14px 16px;font:13px 'DM Mono',monospace;display:flex;flex-direction:column;gap:7px}
 .cur{display:inline-block;width:9px;height:16px;background:var(--ac);animation:blink 1s steps(1) infinite}
-.chip{font:13px 'DM Mono',monospace;color:#2c3bb0;background:#eef1fb;border:1px solid #c5ccf3;border-radius:8px;padding:4px 10px;animation:popin .25s ease-out}
+.chip{font:13px 'DM Mono',monospace;color:#1e4fd8;background:#e8f0ff;border:1px solid #d5e4ff;border-radius:8px;padding:4px 10px;animation:popin .25s ease-out}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes blip{0%{transform:scale(1);opacity:.9}100%{transform:scale(2.6);opacity:0}}
 @keyframes rise{from{transform:translateY(14px);opacity:0}}@keyframes grow{from{transform:scaleY(.1)}}
-@keyframes ring{0%{box-shadow:0 0 0 0 rgba(59,76,202,.5)}100%{box-shadow:0 0 0 14px rgba(59,76,202,0)}}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(47,107,255,.5)}100%{box-shadow:0 0 0 14px rgba(47,107,255,0)}}
 @keyframes ringU{0%{box-shadow:0 0 0 0 rgba(22,160,90,.6)}100%{box-shadow:0 0 0 16px rgba(22,160,90,0)}}
 @keyframes flick{0%,100%{opacity:1}45%{opacity:.35}55%{opacity:1}70%{opacity:.55}}
 @keyframes dash{to{background-position:24px 0}}@keyframes blink{50%{opacity:0}}@keyframes popin{from{transform:scale(.5);opacity:0}}
-@keyframes hub{0%{box-shadow:0 0 0 0 rgba(59,76,202,.4)}100%{box-shadow:0 0 0 26px rgba(59,76,202,0)}}
+@keyframes hub{0%{box-shadow:0 0 0 0 rgba(47,107,255,.4)}100%{box-shadow:0 0 0 26px rgba(47,107,255,0)}}
+.hdr{background:linear-gradient(120deg,#2f6bff,#1e4fd8);color:#fff;border-radius:18px;padding:16px 18px;box-shadow:0 10px 28px rgba(47,107,255,.3)}
+.hdr h1,.hdr .mu{color:#fff}.hdr .mu{opacity:.85}.hdr>div:first-child{background:rgba(255,255,255,.2)!important}
+.hdr .seg{background:rgba(255,255,255,.18);box-shadow:none}.hdr .seg button{color:#fff}.hdr .seg button[aria-pressed=true]{background:#fff;color:#1e4fd8}
+.hdr label.mu{color:#fff}
+.dev .bdg{animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(1.06)}}
+@media(max-width:700px){.hdr{order:-9}#cards{order:-8}#lastcard{order:-7}#newcard{order:-6}#rangecard{order:-5}main{padding:12px 12px 34px;gap:14px}h1{font-size:22px}.card{padding:16px;border-radius:16px}.map{transform:scale(.52);transform-origin:top left;margin:0;height:250px}#rangecard .rgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #8b97f0;outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body class="vb">
 <main>
-<div class="row"><div style="width:44px;height:44px;border-radius:14px;background:var(--ac);display:flex;align-items:center;justify-content:center"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.2"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg></div>
+<div class="row hdr"><div style="width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#2f6bff,#1e4fd8);display:flex;align-items:center;justify-content:center"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.2"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg></div>
 <div style="flex:1;min-width:170px"><h1>IP Monitor</h1><div class="mu" id="sub">Alle Geräte auf einen Blick</div></div>
 <div class="seg" role="group" aria-label="Ansicht"><button id="vbB" aria-pressed="true" data-act="view" data-v="vb">Karten</button><button id="vbC" aria-pressed="false" data-act="view" data-v="vc">Netzkarte</button></div>
 <span class="pill" id="pUp" style="background:#d4f3e2;color:#0a6638"></span><span class="pill" id="pDn" style="background:#fcd9db;color:#9b1c24"></span>
 <label class="mu"><input type="checkbox" id="snd" checked> Ton</label>
-<button class="btn2" data-act="quit">Beenden</button></div>
+</div>
 
 <section class="card" id="trf"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Datenverkehr</h2><span class="mu" style="font-size:13px" id="trfinfo"></span></div>
 <div class="row" style="align-items:stretch;gap:18px" id="trfbody"></div></section>
@@ -860,7 +866,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <div id="rgrid" class="rgrid"><div class="mu">Noch nicht gescannt. Auf „Bereich scannen“ tippen – es werden nur die belegten Adressen gesucht.</div></div>
 <div class="mu" style="font-size:12px;margin-top:8px">.0 (Netzadresse) und .255 (Broadcast) sind reserviert und werden nicht angezeigt. „Belegt“ = antwortet auf Ping oder steht im ARP-Cache (auch Geräte, die Ping sperren).</div></section>
 
-<section class="card" id="newcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div><h2>Neue Geräte <span id="ncnt" class="pill" style="background:#e8ecfb;color:var(--ac)" hidden></span></h2><div class="mu" style="font-size:13px">Das Programm sucht alle 5 Minuten im Netz. Alles, was nach dem ersten Scan neu auftaucht, bleibt hier stehen, bis du es mit „Gesehen“ bestätigst.</div></div>
+<section class="card" id="newcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div><h2>Neue Geräte <span id="ncnt" class="pill" style="background:#e8f0ff;color:var(--ac)" hidden></span></h2><div class="mu" style="font-size:13px">Das Programm sucht alle 5 Minuten im Netz. Alles, was nach dem ersten Scan neu auftaucht, bleibt hier stehen, bis du es mit „Gesehen“ bestätigst.</div></div>
 <div class="row" style="gap:8px"><span id="nflt" class="row" style="gap:6px"></span><button class="btn2" data-act="nackall">Alle als bekannt markieren</button></div></div>
 <div id="nlist"></div></section>
 
@@ -989,10 +995,10 @@ function lines(rx,tx,labels){const W=600,H=130,n=rx.length,all=[...rx,...tx].fil
  const path=a=>{let d='',pen=false;a.forEach((v,i)=>{if(v==null){pen=false;return}const x=(i+.5)*W/n,y=H-3-(H-8)*v/mx;d+=(pen?'L':'M')+x.toFixed(1)+' '+y.toFixed(1);pen=true});return d};
  const hov=rx.map((v,i)=>`<rect x="${(i*W/n).toFixed(1)}" y="0" width="${(W/n).toFixed(1)}" height="${H}" fill="transparent"><title>${esc(labels[i])}: ▼ ${rx[i]==null?'–':mb(rx[i])}  ▲ ${tx[i]==null?'–':mb(tx[i])}</title></rect>`).join('');
  if(!all.length)return '<div class="mu" style="padding:30px 0;text-align:center">Noch keine Messwerte im Zeitraum.</div>';
- return `<svg viewBox="0 0 600 130" width="100%" height="130" preserveAspectRatio="none" role="img" aria-label="Liniendiagramm"><path d="${path(rx)}" fill="none" stroke="#3b4cca" stroke-width="2.4" vector-effect="non-scaling-stroke"/><path d="${path(tx)}" fill="none" stroke="#0d9488" stroke-width="2.4" vector-effect="non-scaling-stroke"/>${hov}</svg>`+axis(labels)+`<div class="mu" style="font-size:12px">Spitze: ${mb(mx)}</div>`}
+ return `<svg viewBox="0 0 600 130" width="100%" height="130" preserveAspectRatio="none" role="img" aria-label="Liniendiagramm"><path d="${path(rx)}" fill="none" stroke="#2f6bff" stroke-width="2.4" vector-effect="non-scaling-stroke"/><path d="${path(tx)}" fill="none" stroke="#0d9488" stroke-width="2.4" vector-effect="non-scaling-stroke"/>${hov}</svg>`+axis(labels)+`<div class="mu" style="font-size:12px">Spitze: ${mb(mx)}</div>`}
 async function loadChart(){try{const j=await (await fetch('/api/chart?range='+CR+'&dev='+encodeURIComponent(CD))).json();
  $('#ch1').innerHTML=bars(j.avail,j.labels,v=>v+' %',colA,100);
- $('#ch2').innerHTML=bars(j.ms,j.labels,v=>v+' ms',v=>v==null?'#c9d3df':'#3b4cca');
+ $('#ch2').innerHTML=bars(j.ms,j.labels,v=>v+' ms',v=>v==null?'#c9d3df':'#2f6bff');
  $('#ch3').innerHTML=lines(j.router_rx,j.router_tx,j.labels);$('#ch4').innerHTML=lines(j.pc_rx,j.pc_tx,j.labels)}catch(e){}}
 function chartCtl(){$('#crng').innerHTML=Object.keys(RN).map(k=>`<button class="pv" style="min-height:40px;padding:0 14px" aria-pressed="${CR===k}" data-act="range" data-v="${k}">${RN[k]}</button>`).join('');
  const sel=$('#cdev'),want='<option value="all">Alle Geräte</option>'+(S?S.devices:[]).map(d=>`<option value="${esc(d.ip)}">${esc(d.name||d.auto||d.ip)} (${esc(d.ip)})</option>`).join('');
@@ -1039,7 +1045,7 @@ function renderRange(){if(!R)return;const mon=new Set((S?S.devices:[]).map(d=>d.
  const n=RSEL.size;$('#rgo').disabled=!n;$('#rgo').textContent=n?'Auswahl überwachen ('+n+')':'Auswahl überwachen'}
 async function rgo(){if(!R||!RSEL.size)return;const items=[...RSEL].map(ip=>{const h=R.hosts.find(x=>x.ip===ip);return {ip,name:(h&&h.belegt&&h.name&&h.name!=='Dieser PC')?h.name:(h&&h.name==='Dieser PC'?'Dieser PC':'')}});
  await post('/api/add',{items});RSEL=new Set();await load();renderRange()}
-const evc=e=>e==='EIN'?'#0a6638':e==='NEU'?'#3b4cca':'#9b1c24';
+const evc=e=>e==='EIN'?'#0a6638':e==='NEU'?'#2f6bff':'#9b1c24';
 let NL=[],NF='n';
 async function loadNeu(){try{NL=(await (await fetch('/api/neu')).json()).liste;renderNeu()}catch(e){}}
 function renderNeu(){const nn=NL.filter(x=>x.neu).length,c=$('#ncnt');c.hidden=!nn;c.textContent=nn+' neu';
@@ -1235,6 +1241,12 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps({"liste": neu_list()}))
             if u.path == "/api/settings":
                 return self.send(200, json.dumps(settings()))
+            if u.path == "/api/config":                      # alles zum Abgleich PC <-> NAS
+                with LOCK:
+                    out = {"devices": [dict(d) for d in cfg["devices"]], "interval": cfg["interval"], "fails": cfg["fails"],
+                           "discover": cfg.get("discover", 300), "router": cfg.get("router", ""), "prio": cfg.get("prio", {}),
+                           "sound": cfg.get("sound", {}), "ntfy": cfg.get("ntfy", {})}
+                return self.send(200, json.dumps(out))
             if u.path == "/api/range":
                 dp = default_prefix()
                 pre = q.get("prefix", [""])[0].strip() or dp
@@ -1341,6 +1353,28 @@ class H(BaseHTTPRequestHandler):
                     save_cfg()
                 if len(str(b.get("zugangscode", ""))) >= 8:
                     set_token(str(b["zugangscode"]))
+            elif u.path == "/api/config":                    # Geraete und Einstellungen uebernehmen (Geraete werden ergaenzt/aktualisiert)
+                n_new = 0
+                with LOCK:
+                    have = {d["ip"]: d for d in cfg["devices"]}
+                    for d in b.get("devices", [])[:1024]:
+                        ip = str(ipaddress.ip_address(str(d.get("ip", ""))))
+                        keep = {k: d[k] for k in ("name", "prio", "ton_online", "ton_offline", "meldung") if k in d}
+                        if ip in have:
+                            have[ip].update(keep)
+                        else:
+                            cfg["devices"].append({"ip": ip, **keep})
+                            n_new += 1
+                    for k, lo, hi in (("interval", 3, 3600), ("fails", 1, 10), ("discover", 60, 86400)):
+                        if k in b:
+                            cfg[k] = max(lo, min(hi, int(b[k])))
+                    if "router" in b:
+                        cfg["router"] = str(b["router"])[:45]
+                    for k in ("prio", "sound", "ntfy"):
+                        if isinstance(b.get(k), dict):
+                            cfg[k] = b[k]
+                    save_cfg()
+                return self.send(200, json.dumps({"neu": n_new, "gesamt": len(cfg["devices"])}))
             elif u.path == "/api/pushtest":
                 threading.Thread(target=push_event, daemon=True, args=("IP Monitor", "Testmeldung – es funktioniert", "normal", "white_check_mark")).start()
             elif u.path == "/api/interval":

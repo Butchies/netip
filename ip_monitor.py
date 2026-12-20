@@ -1109,6 +1109,16 @@ class SettingsPage(Page):
         self.apply_btn = button(r, "Speichern und neu starten", self.apply_mode, "primary", width=210)
         self.apply_btn.pack(anchor="w", pady=(8, 0))
         self.mode_changed(self.mode.get())
+        # --- Abgleich PC <-> NAS
+        self.syncc = self.section("Abgleich PC ↔ NAS",
+                                  "Geräte, Prioritäten, Töne-Einstellungen und Push werden übertragen. Vorhandene Geräte werden ergänzt und aktualisiert, nichts wird gelöscht. "
+                                  "Adresse und Zugangscode des NAS oben eintragen. Das NAS braucht dafür IP Monitor ab Version 2.0.17.")
+        row = ctk.CTkFrame(self.syncc.inner, fg_color="transparent")
+        row.pack(anchor="w")
+        button(row, "Dieser PC → NAS", lambda: self.sync("push"), "primary", width=170).pack(side="left", padx=(0, 8))
+        button(row, "NAS → dieser PC", lambda: self.sync("pull"), "soft", width=170).pack(side="left")
+        self.sync_lbl = label(self.syncc.inner, "", 12, "bold", anchor="w", justify="left", wraplength=700)
+        self.sync_lbl.pack(fill="x", pady=(8, 0))
         # --- Pruefung
         c = self.section("Überwachung", "Wie oft geprüft wird und wann ein Gerät als offline gilt.")
         g2 = c.inner
@@ -1153,6 +1163,35 @@ class SettingsPage(Page):
         self.about = label(p, "", 12, color=C["mu"], anchor="w", justify="left")
         self.about.pack(fill="x", pady=(8, 0))
         self.loaded = False
+
+    def sync(self, way):
+        """Geraete und Einstellungen zwischen lokaler Ueberwachung und NAS abgleichen."""
+        if self.app.gui["mode"] == "nas":
+            self.sync_lbl.configure(text="Das Programm nutzt schon das NAS – PC und Handy sehen dieselben Daten. Zum Abgleich erst auf „Dieser PC“ umstellen.", text_color=C["mu"])
+            return
+        c = self.cfg()
+        if not c["nas_url"].startswith(("http://", "https://")):
+            self.sync_lbl.configure(text="Bitte oben die NAS-Adresse und den Zugangscode eintragen.", text_color=C["bad"])
+            return
+        self.sync_lbl.configure(text="übertrage …", text_color=C["mu"])
+        local = self.app.api
+
+        def run():
+            nas = Api(c["nas_url"], c["nas_token"], c["nas_insecure"])
+            src, dst = (local, nas) if way == "push" else (nas, local)
+            return dst.req("/api/config", src.req("/api/config"))
+
+        def done(r):
+            if isinstance(r, ApiAuth):
+                self.sync_lbl.configure(text="✗ Zugangscode des NAS falsch", text_color=C["bad"])
+            elif isinstance(r, Exception):
+                self.sync_lbl.configure(text=f"✗ Fehlgeschlagen: {r}. (Hat das NAS schon Version 2.0.17 oder neuer?)", text_color=C["bad"])
+            else:
+                ziel = "NAS" if way == "push" else "diesem PC"
+                self.sync_lbl.configure(text=f"✓ Fertig: {r.get('gesamt', '?')} Geräte auf {ziel}, davon {r.get('neu', 0)} neu.", text_color=C["ok"])
+                self.app.D.pop("settings", None)
+                self.app.poke.set()
+        self.app.bg(run, done)
 
     def mode_changed(self, v):
         if v == "NAS":

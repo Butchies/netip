@@ -1,92 +1,303 @@
 package de.butchies.ipmonitor;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.AlphaAnimation;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
+/** IP Monitor fuers Handy: eigene Oberflaeche (Start, Anmeldung, Fehlerseite), alle Daten kommen vom Server. */
 public class MainActivity extends Activity {
-    private static final String DEFAULT_URL = "http://ipmonitor.duckdns.org:8766/";
-    private WebView web;
+    private static final String DEFAULT_URL = "http://192.168.178.25:8766/";
+    private static final int BLUE = Color.parseColor("#2F6BFF");
+    private static final int BLUE2 = Color.parseColor("#1E4FD8");
+    private static final int BG = Color.parseColor("#F3F7FD");
+    private static final int INK = Color.parseColor("#0F1F3D");
+    private static final int MUTED = Color.parseColor("#5B6B86");
+
     private SharedPreferences prefs;
+    private FrameLayout root;
+    private WebView web;
+    private View login;
+    private View splash;
+    private View errorView;
+    private EditText urlIn;
+    private EditText codeIn;
+    private TextView loginMsg;
+    private boolean pageOk;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("ipm", MODE_PRIVATE);
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#F3F7FD"));
+        Window w = getWindow();
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        w.setStatusBarColor(BLUE);
+        w.setNavigationBarColor(BG);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        setContentView(root);
+
+        buildWeb();
+        buildError();
+        buildGear();
+        buildLogin();
+        buildSplash();
+
+        if (prefs.getString("code", "").isEmpty()) {
+            showLogin("");
+            hideSplashLater(900);
+        } else {
+            connect();
+            hideSplashLater(1400);
+        }
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private TextView text(String t, int sp, int color, boolean bold) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setTextSize(sp);
+        v.setTextColor(color);
+        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
+        return v;
+    }
+
+    private Button button(String t, boolean primary) {
+        Button bt = new Button(this);
+        bt.setText(t);
+        bt.setAllCaps(false);
+        bt.setTextSize(16);
+        bt.setTypeface(Typeface.DEFAULT_BOLD);
+        bt.setTextColor(primary ? Color.WHITE : BLUE2);
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(14));
+        g.setColor(primary ? BLUE : Color.parseColor("#E8F0FF"));
+        bt.setBackground(g);
+        return bt;
+    }
+
+    private EditText field(String hint, boolean password) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setSingleLine(true);
+        e.setTextColor(INK);
+        e.setTextSize(16);
+        e.setInputType(password ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI));
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(12));
+        g.setColor(Color.WHITE);
+        g.setStroke(dp(2), Color.parseColor("#DCE6F7"));
+        e.setBackground(g);
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return e;
+    }
+
+    private void buildWeb() {
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        web.setBackgroundColor(BG);
         CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                if (pageOk) v.setVisibility(View.VISIBLE);
+            }
+
             @Override
             public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) {
-                    v.loadData("<html><body style='font-family:sans-serif;padding:30px;background:#F3F7FD;color:#0F1F3D'>"
-                            + "<h2>Keine Verbindung</h2><p>Der IP Monitor ist unter<br><b>" + current()
-                            + "</b><br>nicht erreichbar.</p><p>Prüfe Netz und Adresse (Zahnrad oben rechts).</p>"
-                            + "<p><a href='" + current() + "'>Neu laden</a></p></body></html>", "text/html; charset=utf-8", "UTF-8");
+                    pageOk = false;
+                    v.setVisibility(View.INVISIBLE);
+                    errorView.setVisibility(View.VISIBLE);
                 }
             }
         });
+        web.setVisibility(View.INVISIBLE);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        TextView gear = new TextView(this);
-        gear.setText("\u2699");
-        gear.setTextSize(22);
-        gear.setTextColor(Color.parseColor("#2F6BFF"));
-        gear.setBackgroundColor(Color.parseColor("#CCFFFFFF"));
-        gear.setPadding(24, 8, 24, 8);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-        lp.setMargins(0, 40, 12, 0);
-        root.addView(gear, lp);
-        gear.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { askUrl(); }
-        });
-        setContentView(root);
-        if (prefs.getString("url", "").isEmpty()) askUrl(); else web.loadUrl(current());
     }
 
-    private String current() { return prefs.getString("url", DEFAULT_URL); }
+    private void buildError() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        l.setPadding(dp(30), dp(30), dp(30), dp(30));
+        l.setBackgroundColor(BG);
+        TextView t = text("Keine Verbindung", 24, INK, true);
+        TextView m = text("Der IP Monitor ist nicht erreichbar. Prüfe WLAN/Mobilfunk und die Adresse.", 15, MUTED, false);
+        m.setPadding(0, dp(10), 0, dp(24));
+        m.setGravity(Gravity.CENTER);
+        Button retry = button("Erneut versuchen", true);
+        Button change = button("Adresse ändern", false);
+        l.addView(t);
+        l.addView(m);
+        l.addView(retry, new LinearLayout.LayoutParams(dp(240), dp(52)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(240), dp(52));
+        lp.topMargin = dp(12);
+        l.addView(change, lp);
+        retry.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { connect(); }
+        });
+        change.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showLogin(""); }
+        });
+        l.setVisibility(View.GONE);
+        errorView = l;
+        root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+    }
 
-    private void askUrl() {
-        final EditText in = new EditText(this);
-        in.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
-        in.setText(current());
-        new AlertDialog.Builder(this)
-                .setTitle("Adresse des IP Monitors")
-                .setMessage("z. B. http://192.168.178.25:8766/ (zu Hause) oder http://ipmonitor.duckdns.org:8766/ (unterwegs)")
-                .setView(in)
-                .setPositiveButton("Speichern", new android.content.DialogInterface.OnClickListener() {
-                    public void onClick(android.content.DialogInterface d, int w) {
-                        String u = in.getText().toString().trim();
-                        if (!u.startsWith("http")) u = "http://" + u;
-                        prefs.edit().putString("url", u).apply();
-                        web.loadUrl(u);
-                    }
-                })
-                .setNegativeButton("Abbrechen", null)
-                .show();
+    private void buildGear() {
+        TextView g = text("\u2699", 20, Color.WHITE, false);
+        g.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(Color.parseColor("#CC2F6BFF"));
+        g.setBackground(bg);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.END);
+        lp.setMargins(0, 0, dp(14), dp(18));
+        root.addView(g, lp);
+        g.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showLogin(""); }
+        });
+    }
+
+    private void buildLogin() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setPadding(dp(28), dp(24), dp(28), dp(24));
+        l.setBackgroundColor(BG);
+        TextView t = text("IP Monitor", 30, INK, true);
+        TextView sub = text("Mit deinem Server verbinden. Alle Geräte und Einstellungen kommen von dort.", 15, MUTED, false);
+        sub.setPadding(0, dp(6), 0, dp(22));
+        urlIn = field("Adresse, z. B. http://192.168.178.25:8766/", false);
+        codeIn = field("Zugangscode", true);
+        loginMsg = text("", 14, Color.parseColor("#E5384A"), true);
+        loginMsg.setPadding(0, dp(10), 0, dp(4));
+        Button go = button("Verbinden", true);
+        TextView hint = text("Zu Hause: http://192.168.178.25:8766/   Unterwegs: deine Internet-Adresse", 13, MUTED, false);
+        hint.setPadding(0, dp(14), 0, 0);
+        l.addView(t);
+        l.addView(sub);
+        l.addView(urlIn, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+        cp.topMargin = dp(12);
+        l.addView(codeIn, cp);
+        l.addView(loginMsg);
+        l.addView(go, new LinearLayout.LayoutParams(-1, dp(54)));
+        l.addView(hint);
+        go.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { saveLogin(); }
+        });
+        l.setVisibility(View.GONE);
+        login = l;
+        root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void buildSplash() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        l.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{BLUE, BLUE2}));
+        TextView ring = text("\u25C9", 64, Color.WHITE, false);
+        ring.setGravity(Gravity.CENTER);
+        TextView t = text("IP Monitor", 30, Color.WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        TextView s = text("Alle Geräte auf einen Blick", 15, Color.parseColor("#D5E4FF"), false);
+        s.setGravity(Gravity.CENTER);
+        l.addView(ring);
+        l.addView(t);
+        l.addView(s);
+        splash = l;
+        root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+        AlphaAnimation a = new AlphaAnimation(0f, 1f);
+        a.setDuration(500);
+        ring.startAnimation(a);
+    }
+
+    private void hideSplashLater(int ms) {
+        new Handler().postDelayed(new Runnable() {
+            public void run() {
+                AlphaAnimation a = new AlphaAnimation(1f, 0f);
+                a.setDuration(350);
+                splash.startAnimation(a);
+                splash.setVisibility(View.GONE);
+            }
+        }, ms);
+    }
+
+    private void showLogin(String msg) {
+        urlIn.setText(prefs.getString("url", DEFAULT_URL));
+        codeIn.setText("");
+        loginMsg.setText(msg);
+        errorView.setVisibility(View.GONE);
+        login.setVisibility(View.VISIBLE);
+    }
+
+    private void saveLogin() {
+        String u = urlIn.getText().toString().trim();
+        String c = codeIn.getText().toString().trim();
+        if (u.isEmpty() || c.isEmpty()) {
+            loginMsg.setText("Bitte Adresse und Zugangscode eintragen.");
+            return;
+        }
+        if (!u.startsWith("http")) u = "http://" + u;
+        if (!u.endsWith("/")) u = u + "/";
+        prefs.edit().putString("url", u).putString("code", c).apply();
+        login.setVisibility(View.GONE);
+        connect();
+    }
+
+    /** Zugangscode als Cookie setzen und die Server-Seite laden: so entfaellt die Web-Anmeldung. */
+    private void connect() {
+        String u = prefs.getString("url", DEFAULT_URL);
+        String c = prefs.getString("code", "");
+        errorView.setVisibility(View.GONE);
+        pageOk = true;
+        CookieManager cm = CookieManager.getInstance();
+        try {
+            cm.setCookie(u, "ipm_t=" + java.net.URLEncoder.encode(c, "UTF-8") + "; Path=/; Max-Age=31536000");
+            cm.flush();
+        } catch (Exception ignored) {
+        }
+        web.loadUrl(u);
     }
 
     @Override
     public void onBackPressed() {
-        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+        if (login.getVisibility() == View.VISIBLE && !prefs.getString("code", "").isEmpty()) {
+            login.setVisibility(View.GONE);
+            connect();
+        } else if (web.canGoBack()) {
+            web.goBack();
+        } else {
+            super.onBackPressed();
+        }
     }
 }
