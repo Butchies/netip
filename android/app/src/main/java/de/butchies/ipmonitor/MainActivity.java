@@ -28,7 +28,8 @@ import android.widget.TextView;
 
 /** IP Monitor fuers Handy: eigene Oberflaeche (Start, Anmeldung, Fehlerseite), alle Daten kommen vom Server. */
 public class MainActivity extends Activity {
-    private static final String DEFAULT_URL = "http://192.168.178.25:8766/";
+    private static final String HOME_URL = "http://192.168.178.25:8766/";
+    private static final String AWAY_URL = "http://ipmonitor.duckdns.org:8766/";
     private static final int BLUE = Color.parseColor("#2F6BFF");
     private static final int BLUE2 = Color.parseColor("#1E4FD8");
     private static final int BG = Color.parseColor("#F3F7FD");
@@ -44,6 +45,9 @@ public class MainActivity extends Activity {
     private EditText urlIn;
     private EditText codeIn;
     private TextView loginMsg;
+    private Button swHome;
+    private Button swAway;
+    private String mode = "home";
     private boolean pageOk;
 
     @Override
@@ -197,6 +201,23 @@ public class MainActivity extends Activity {
         TextView t = text("IP Monitor", 30, INK, true);
         TextView sub = text("Mit deinem Server verbinden. Alle Geräte und Einstellungen kommen von dort.", 15, MUTED, false);
         sub.setPadding(0, dp(6), 0, dp(22));
+        LinearLayout sw = new LinearLayout(this);
+        sw.setOrientation(LinearLayout.HORIZONTAL);
+        swHome = button("Zuhause (WLAN)", true);
+        swAway = button("Unterwegs (Internet)", false);
+        swHome.setTextSize(14);
+        swAway.setTextSize(14);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        l1.rightMargin = dp(6);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        sw.addView(swHome, l1);
+        sw.addView(swAway, l2);
+        swHome.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { pickMode("home"); }
+        });
+        swAway.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { pickMode("away"); }
+        });
         urlIn = field("Adresse, z. B. http://192.168.178.25:8766/", false);
         codeIn = field("Zugangscode", true);
         loginMsg = text("", 14, Color.parseColor("#E5384A"), true);
@@ -206,7 +227,10 @@ public class MainActivity extends Activity {
         hint.setPadding(0, dp(14), 0, 0);
         l.addView(t);
         l.addView(sub);
-        l.addView(urlIn, new LinearLayout.LayoutParams(-1, -2));
+        l.addView(sw, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(-1, -2);
+        up.topMargin = dp(12);
+        l.addView(urlIn, up);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
         cp.topMargin = dp(12);
         l.addView(codeIn, cp);
@@ -257,8 +281,34 @@ public class MainActivity extends Activity {
         }, ms);
     }
 
+    private String urlFor(String m) {
+        return prefs.getString("url_" + m, m.equals("home") ? HOME_URL : AWAY_URL);
+    }
+
+    private void paintSwitch() {
+        boolean home = mode.equals("home");
+        setBtn(swHome, home);
+        setBtn(swAway, !home);
+    }
+
+    private void setBtn(Button bt, boolean on) {
+        bt.setTextColor(on ? Color.WHITE : BLUE2);
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(14));
+        g.setColor(on ? BLUE : Color.parseColor("#E8F0FF"));
+        bt.setBackground(g);
+    }
+
+    private void pickMode(String m) {
+        mode = m;
+        urlIn.setText(urlFor(m));
+        paintSwitch();
+    }
+
     private void showLogin(String msg) {
-        urlIn.setText(prefs.getString("url", DEFAULT_URL));
+        mode = prefs.getString("mode", "home");
+        urlIn.setText(urlFor(mode));
+        paintSwitch();
         codeIn.setText("");
         loginMsg.setText(msg);
         errorView.setVisibility(View.GONE);
@@ -274,14 +324,14 @@ public class MainActivity extends Activity {
         }
         if (!u.startsWith("http")) u = "http://" + u;
         if (!u.endsWith("/")) u = u + "/";
-        prefs.edit().putString("url", u).putString("code", c).apply();
+        prefs.edit().putString("url_" + mode, u).putString("mode", mode).putString("url", u).putString("code", c).apply();
         login.setVisibility(View.GONE);
         connect();
     }
 
     /** Zugangscode als Cookie setzen und die Server-Seite laden: so entfaellt die Web-Anmeldung. */
     private void connect() {
-        String u = prefs.getString("url", DEFAULT_URL);
+        String u = prefs.getString("url", HOME_URL);
         String c = prefs.getString("code", "");
         errorView.setVisibility(View.GONE);
         pageOk = true;
