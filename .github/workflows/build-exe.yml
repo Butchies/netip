@@ -50,20 +50,7 @@ jobs:
           cp nas/INSTALL-NAS.txt INSTALL-NAS.txt
       - name: NAS-App (.bin) mit dem WD-Community-Werkzeug bauen
         continue-on-error: true
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxml2 openssl
-          git clone --depth 1 https://github.com/JediNite/wdpksrc /tmp/wdpksrc
-          cp -r nas/build/ipmonitor /tmp/wdpksrc/wdpk/ipmonitor
-          cd /tmp/wdpksrc/wdpk/ipmonitor
-          chmod +x /tmp/wdpksrc/mksapkg-OS5
-          mkdir -p "$GITHUB_WORKSPACE/bin"
-          for fullmodel in MyCloudEX2Ultra-EX2Ultra WDMyCloudEX2100-EX2100 WDMyCloudDL2100-DL2100 WDMyCloudEX4100-EX4100 WDMyCloudDL4100-DL4100 MyCloudPR2100-PR2100 MyCloudPR4100-PR4100 WDMyCloudMirror-MirrorG2; do
-            model=${fullmodel%-*}; name=${fullmodel#*-}
-            /tmp/wdpksrc/mksapkg-OS5 -E -s -m $model > /dev/null
-            mv ../${model}*.bin* "$GITHUB_WORKSPACE/bin/ipmonitor_2.0_${name}.bin"
-          done
-          ls -l "$GITHUB_WORKSPACE/bin"
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/work" debian:bookworm sh /work/nas/build_bin.sh
       - uses: actions/upload-artifact@v4
         with:
           name: nas
