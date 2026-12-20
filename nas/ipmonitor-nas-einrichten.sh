@@ -22,9 +22,18 @@ done
 [ -z "$PY" ] && { echo "Python 3 nicht gefunden"; exit 1; }
 
 echo "Lade Paket ..."
-if command -v wget >/dev/null 2>&1; then wget -q -O "$TMP" "$URL"
-elif command -v curl >/dev/null 2>&1; then curl -sL -o "$TMP" "$URL"
-else "$PY" -c "import urllib.request,sys;urllib.request.urlretrieve(sys.argv[1],sys.argv[2])" "$URL" "$TMP"; fi
+# Download mit Pruefung der Zertifikate. Das NAS-Python findet sein Zertifikatsbuendel manchmal nicht, dann bekannte Orte probieren.
+for ca in "" /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt /usr/local/modules/python39/ssl/cert.pem; do
+    if [ -z "$ca" ] || [ -f "$ca" ]; then
+        if SSL_CERT_FILE="$ca" "$PY" -c "
+import os, sys, urllib.request
+if not os.environ.get('SSL_CERT_FILE'): os.environ.pop('SSL_CERT_FILE', None)
+d = urllib.request.urlopen(sys.argv[1], timeout=60).read()
+open(sys.argv[2], 'wb').write(d); print('Geladen: %d Bytes' % len(d))
+" "$URL" "$TMP" 2>/dev/null; then OK=1; break; fi
+    fi
+done
+[ -z "$OK" ] && { echo "Download fehlgeschlagen (Zertifikate). Datei $URL am PC laden und per WinSCP nach $TMP kopieren, dann Skript erneut starten."; [ -f "$TMP" ] || exit 1; }
 
 mkdir -p "$DEST"
 APP="$DEST/ipmonitor"
