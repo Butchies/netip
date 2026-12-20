@@ -1052,6 +1052,8 @@ class DevPrioRow(ctk.CTkFrame):
         self.ipl.pack(side="left", padx=10)
         self.prio = seg(top, ["Hoch", "Normal", "Niedrig", "Aus"], self.set_prio, 300)
         self.prio.pack(side="right")
+        self.tonsw = ctk.CTkSwitch(top, text="Ton", command=self.set_ton, progress_color=C["blue"], width=70, font=font(12, "bold"), text_color=C["ink"])
+        self.tonsw.pack(side="right", padx=(0, 18))
         label(top, "Priorität", 12, color=C["mu"]).pack(side="right", padx=8)
         low = ctk.CTkFrame(self, fg_color="transparent")
         low.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 12))
@@ -1074,6 +1076,13 @@ class DevPrioRow(ctk.CTkFrame):
     def set_prio(self, v):
         self.save(prio=v.lower())
 
+    def set_ton(self):
+        """Ton an/aus: aus = nur Meldung bei ONLINE/OFFLINE, ohne Ton."""
+        if self.tonsw.get():
+            self.save(ton="an", ton_online="std", ton_offline="std")
+        else:
+            self.save(ton="aus", ton_online="kein", ton_offline="kein", meldung="ja")
+
     def update(self, d):
         self.dot.set(d["status"])
         if self.cur.get("_n") != (dev_name(d), d["ip"]):
@@ -1092,6 +1101,8 @@ class DevPrioRow(ctk.CTkFrame):
                     self.pof.set(d["ton_offline"])
                 else:
                     self.mel.set({"std": "Standard", "ja": "Ja", "nein": "Nein"}[d["meldung"]])
+        stumm = d.get("ton_online") == "kein" and d.get("ton_offline") == "kein"
+        (self.tonsw.deselect if stumm else self.tonsw.select)()
 
 
 class SoundPage(Page):
@@ -1168,9 +1179,20 @@ class SoundPage(Page):
                 self.pick[("online", k)], self.pick[("offline", k)], self.pick[("meldung", k)], self.pick[("rep", k)] = po, pf, sw, rep
             else:
                 ctk.CTkFrame(f, fg_color="transparent", height=150).pack()
+        c = self.mk_section(self.t2, "Alle bekannten Geräte auf einmal",
+                            "Mit „Nur Meldung“ kommt bei ONLINE und OFFLINE nur eine Benachrichtigung, ohne Ton. Pro Gerät kannst du das unten mit dem Schalter „Ton“ ändern.")
+        rr = ctk.CTkFrame(c.inner, fg_color="transparent")
+        rr.pack(fill="x")
+        button(rr, "Alle: nur Meldung, kein Ton", lambda: self.bulk("aus"), "primary", width=230).pack(side="left")
+        button(rr, "Alle: Ton wieder an", lambda: self.bulk("an"), "soft", width=190).pack(side="left", padx=10)
         c = self.mk_section(self.t2, "Geräte einzeln einstellen", "Jedes Gerät hat eine Priorität. Ton online, Ton offline und Meldung kannst du bei Bedarf einzeln abweichend wählen.")
         self.devlist = RowList(c.inner, lambda p, d: DevPrioRow(p, d, self.app, self), "Noch keine Geräte überwacht.")
         self.switch("Töne")
+
+    def bulk(self, ton):
+        n = len((self.app.D.get("state") or {}).get("devices", []))
+        self.app.post("/api/device", {"alle": True, "ton": ton},
+                      ok=("Alle Geräte: nur Meldung, kein Ton" if ton == "aus" else "Alle Geräte: Ton wieder an") if n else "Noch keine Geräte")
 
     def mk_section(self, parent, title, hint=None):
         c = card(parent)

@@ -1129,6 +1129,7 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
   st.devices.forEach(function(d){
    h+='<div class="row" style="gap:8px;justify-content:space-between;padding:6px 0;border-top:1px solid #EEF2FA"><span>'+(d.name||d.auto||d.ip).replace(/</g,'&lt;')+' <span class="mu">'+d.ip+'</span></span><span>'
    +'<select data-ip="'+d.ip+'" data-k="prio">'+opt('hoch',d.prio,'Hoch')+opt('normal',d.prio,'Normal')+opt('niedrig',d.prio,'Niedrig')+opt('aus',d.prio,'Aus')+'</select> '
+   +'<select data-ip="'+d.ip+'" data-k="ton">'+opt('an',(d.ton_online==='kein'&&d.ton_offline==='kein')?'aus':'an','Ton: an')+opt('aus',(d.ton_online==='kein'&&d.ton_offline==='kein')?'aus':'an','Ton: aus (nur Meldung)')+'</select> '
    +'<select data-ip="'+d.ip+'" data-k="meldung">'+opt('std',d.meldung,'Meldung: Standard')+opt('ja',d.meldung,'Meldung: Ja')+opt('nein',d.meldung,'Meldung: Nein')+'</select></span></div>'});
   if(!st.devices.length)h+='<div class="mu">Noch keine Geräte überwacht.</div>';
   b.innerHTML=h;
@@ -1336,8 +1337,13 @@ class H(BaseHTTPRequestHandler):
             elif u.path == "/api/device":                    # Prioritaet, Toene, Meldung je Geraet
                 with LOCK:
                     for d in cfg["devices"]:
-                        if d["ip"] == b.get("ip"):
-                            if "name" in b:
+                        if d["ip"] == b.get("ip") or b.get("alle") is True:
+                            if b.get("ton") == "aus":            # nur Meldung bei EIN/AUS, kein Ton
+                                d["ton_online"] = d["ton_offline"] = "kein"
+                                d["meldung"] = "ja"
+                            elif b.get("ton") == "an":           # Ton wieder wie in der Prioritaetsstufe
+                                d["ton_online"] = d["ton_offline"] = "std"
+                            if "name" in b and b.get("alle") is not True:
                                 d["name"] = str(b["name"])[:60]
                             if b.get("prio") in DEFAULT_PRIO:
                                 d["prio"] = b["prio"]
