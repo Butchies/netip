@@ -20,6 +20,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
     private String mode = "home";
     private boolean pageOk;
     private FunkScanner scanner;
+    private CheckBox scanBox;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -223,6 +225,11 @@ public class MainActivity extends Activity {
         codeIn = field("Zugangscode", true);
         loginMsg = text("", 14, Color.parseColor("#E5384A"), true);
         loginMsg.setPadding(0, dp(10), 0, dp(4));
+        scanBox = new CheckBox(this);
+        scanBox.setText("Dieses Handy sucht WLAN/Bluetooth mit (nur bei offener App, aus = Standard)");
+        scanBox.setTextColor(INK);
+        scanBox.setTextSize(14);
+        scanBox.setPadding(0, dp(12), 0, dp(4));
         Button go = button("Verbinden", true);
         TextView hint = text("Zu Hause: mit dem WLAN verbinden (nicht Mobilfunk) und http://192.168.178.25:8766/ nutzen. Unterwegs: deine Internet-Adresse.", 13, MUTED, false);
         hint.setPadding(0, dp(14), 0, 0);
@@ -236,6 +243,7 @@ public class MainActivity extends Activity {
         cp.topMargin = dp(12);
         l.addView(codeIn, cp);
         l.addView(loginMsg);
+        l.addView(scanBox);
         l.addView(go, new LinearLayout.LayoutParams(-1, dp(54)));
         l.addView(hint);
         go.setOnClickListener(new View.OnClickListener() {
@@ -312,6 +320,7 @@ public class MainActivity extends Activity {
         paintSwitch();
         codeIn.setText("");
         loginMsg.setText(msg);
+        scanBox.setChecked(prefs.getBoolean("scan", false));
         errorView.setVisibility(View.GONE);
         login.setVisibility(View.VISIBLE);
     }
@@ -325,7 +334,7 @@ public class MainActivity extends Activity {
         }
         if (!u.startsWith("http")) u = "http://" + u;
         if (!u.endsWith("/")) u = u + "/";
-        prefs.edit().putString("url_" + mode, u).putString("mode", mode).putString("url", u).putString("code", c).apply();
+        prefs.edit().putBoolean("scan", scanBox.isChecked()).putBoolean("asked", false).putString("url_" + mode, u).putString("mode", mode).putString("url", u).putString("code", c).apply();
         login.setVisibility(View.GONE);
         connect();
     }
@@ -349,7 +358,7 @@ public class MainActivity extends Activity {
     private void startScanner() {
         if (scanner != null) scanner.stop();
         String c = prefs.getString("code", "");
-        if (c.isEmpty()) return;
+        if (c.isEmpty() || !prefs.getBoolean("scan", false)) return;
         java.util.ArrayList<String> need = new java.util.ArrayList<String>();
         need.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
         if (android.os.Build.VERSION.SDK_INT >= 31) need.add("android.permission.BLUETOOTH_SCAN");
