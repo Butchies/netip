@@ -146,23 +146,38 @@ def scan_ble(dauer=5.0):
     return out, STATUS_OK
 
 
-# ------------------------------------------------------------------ Verwaltung und Ueberwachung
+def lokal_scannen(wlan=True, ble=True):
+    """Funk-Umgebung dieses Geraets abfragen -> (liste, arten, status). Fuer Scanner (PC, Handy)."""
+    found, arten, status = [], [], {}
+    if wlan:
+        res, st = scan_wlan()
+        status["wlan"] = st
+        if st == STATUS_OK:
+            found += res
+            arten.append("wlan")
+    if ble:
+        res, st = scan_ble()
+        status["ble"] = st
+        if st == STATUS_OK:
+            found += res
+            arten.append("ble")
+    return found, arten, status
+
+
+# ------------------------------------------------------------------ Verwaltung und Ueberwachung (laeuft auf dem Server/NAS)
 class Funk:
-    def __init__(self, data_dir, wlan_fn=scan_wlan, ble_fn=scan_ble):
+    """Sammelt die Funddaten aller Scanner (PC, Handy ...), erkennt neue Geraete und ueberwacht ausgewaehlte."""
+
+    def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "funk.json")
-        self.wlan_fn, self.ble_fn = wlan_fn, ble_fn
         self.lock = threading.RLock()
-        self.cfg = {"auto": False, "intervall": 30, "wlan": True, "ble": True, "ton": "", "weg_nach": 3}
-        self.dev, self.events = {}, []
-        self.status = {"wlan": "", "ble": ""}
+        self.cfg = {"auto": True, "intervall": 30, "wlan": True, "ble": True, "ton": "", "weg_nach": 3, "push": True}
+        self.dev, self.events, self.next_id = {}, [], 1
         self.baseline = {"wlan": False, "ble": False}
-        self.last_scan, self.scanning = 0.0, False
-        self.stop = threading.Event()
-        self.thread = None
+        self.quellen = {}                       # Scanner -> letzte Meldung
         self.on_event = None
         self.load()
 
-    # -- Speicher
     def load(self):
         try:
             with open(self.path, "r", encoding="utf-8") as f:
@@ -170,15 +185,16 @@ class Funk:
             self.cfg.update(j.get("cfg", {}))
             self.dev = j.get("dev", {})
             self.events = j.get("events", [])[-300:]
+            self.next_id = j.get("next_id", len(self.events) + 1)
             self.baseline.update(j.get("baseline", {}))
             for d in self.dev.values():
-                d["in_range"], d["rssi"], d["missed"] = False, None, 0
+                d["in_range"], d["rssi"] = False, None
         except Exception:
             pass
 
     def save(self):
         with self.lock:
-            data = {"cfg": self.cfg, "dev": self.dev, "events": self.events[-300:], "baseline": self.baseline}
+            data = {"cfg": self.cfg, "dev": self.dev, "events": self.events[-300:], "baseline": self.baseline, "next_id": self.next_id}
         tmp = self.path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -187,119 +203,86 @@ class Funk:
         except Exception:
             pass
 
-    # -- Scan
-    def scan_once(self):
-        """Einen Durchlauf machen. Gibt die neuen Ereignisse zurueck."""
-        if self.scanning:
-            return []
-        self.scanning = True
-        try:
-            found, ran = [], []
-            if self.cfg["wlan"]:
-                res, st = self.wlan_fn()
-                self.status["wlan"] = st
-                if st == STATUS_OK:
-                    found += res
-                    ran.append("wlan")
-            else:
-                self.status["wlan"] = "ausgeschaltet"
-            if self.cfg["ble"]:
-                res, st = self.ble_fn()
-                self.status["ble"] = st
-                if st == STATUS_OK:
-                    found += res
-                    ran.append("ble")
-            else:
-                self.status["ble"] = "ausgeschaltet"
-            ev = self.merge(found, ran)
-            self.last_scan = time.time()
-            self.save()
-            for e in ev:
-                if self.on_event:
-                    try:
-                        self.on_event(e)
-                    except Exception:
-                        pass
-            return ev
-        finally:
-            self.scanning = False
+    def timeout(self):
+        return max(60, int(self.cfg["weg_nach"]) * int(self.cfg["intervall"]))
 
-    def merge(self, found, ran):
-        now = time.time()
-        ev = []
-        with self.lock:
-            seen = set()
-            for f in found:
-                key = f["typ"][0] + ":" + f["mac"]
-                seen.add(key)
-                d = self.dev.get(key)
-                erst = d is None
-                if erst:
-                    d = {"typ": f["typ"], "mac": f["mac"], "name": f["name"], "first": now, "neu": bool(self.baseline[f["typ"]]),
-                         "watch": False, "best": f["rssi"], "vendor": "", "in_range": False, "missed": 0, "usernm": ""}
-                    self.dev[key] = d
-                    if d["neu"]:
-                        ev.append(self.event("NEU", d, "neu in Reichweite"))
-                if f["name"] and not f["name"].startswith("("):
-                    d["name"] = f["name"]
-                elif not d.get("name"):
-                    d["name"] = f["name"]
-                if f.get("hersteller") and not d["vendor"]:
-                    d["vendor"] = f["hersteller"]
-                d["kanal"], d["sicher"] = f.get("kanal", ""), f.get("sicher", "")
-                if f["rssi"] is not None and (d["best"] is None or f["rssi"] > d["best"]):
-                    d["best"] = f["rssi"]
-                d["rssi"], d["last"], d["missed"] = f["rssi"], now, 0
-                if not d["in_range"]:
-                    d["in_range"] = True
-                    if d["watch"] and not erst:
-                        ev.append(self.event("DA", d, "in Reichweite"))
-            for key, d in self.dev.items():
-                if key in seen or d["typ"] not in ran:
-                    continue
-                d["missed"] = d.get("missed", 0) + 1
-                if d["in_range"] and d["missed"] >= self.cfg["weg_nach"]:
-                    d["in_range"], d["rssi"] = False, None
-                    if d["watch"]:
-                        ev.append(self.event("WEG", d, "außer Reichweite"))
-            for t in ran:                          # erster Durchlauf je Art = Basis (alles bekannt)
-                self.baseline[t] = True
-        return ev
-
-    def event(self, art, d, text):
-        e = {"zeit": time.strftime("%Y-%m-%d %H:%M:%S"), "art": art, "typ": d["typ"], "name": d.get("usernm") or d["name"],
-             "mac": d["mac"], "text": text}
+    def event(self, art, d, text, now):
+        e = {"id": self.next_id, "zeit": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)), "art": art, "typ": d["typ"],
+             "name": d.get("usernm") or d["name"], "mac": d["mac"], "text": text}
+        self.next_id += 1
         self.events.append(e)
         return e
 
-    # -- Automatik
-    def start(self):
-        if self.thread and self.thread.is_alive():
-            return
-        self.stop.clear()
-        self.thread = threading.Thread(target=self.loop, daemon=True)
-        self.thread.start()
+    def ingest(self, quelle, found, arten, status=None, now=None):
+        """Funde eines Scanners einarbeiten. arten = Arten, die der Scanner abgefragt hat. Gibt neue Ereignisse zurueck."""
+        now = now or time.time()
+        ev = []
+        with self.lock:
+            q = self.quellen.setdefault(str(quelle)[:40], {})
+            q.update({"zeit": now, "arten": list(arten), "status": status or {}})
+            for f in found[:2000]:
+                if f.get("typ") not in ("wlan", "ble") or not f.get("mac"):
+                    continue
+                key = f["typ"][0] + ":" + str(f["mac"]).lower()
+                d = self.dev.get(key)
+                erst = d is None
+                if erst:
+                    d = {"typ": f["typ"], "mac": str(f["mac"]).lower(), "name": str(f.get("name", ""))[:80], "first": now,
+                         "neu": bool(self.baseline[f["typ"]]), "watch": False, "best": f.get("rssi"), "vendor": "",
+                         "in_range": False, "usernm": "", "last": now}
+                    self.dev[key] = d
+                    if d["neu"]:
+                        ev.append(self.event("NEU", d, "neu in Reichweite", now))
+                nm = str(f.get("name", ""))[:80]
+                if nm and not nm.startswith("("):
+                    d["name"] = nm
+                elif not d.get("name"):
+                    d["name"] = nm
+                if f.get("hersteller") and not d["vendor"]:
+                    d["vendor"] = str(f["hersteller"])[:40]
+                d["kanal"], d["sicher"] = str(f.get("kanal", ""))[:8], str(f.get("sicher", ""))[:30]
+                r = f.get("rssi")
+                if isinstance(r, (int, float)):
+                    if d["best"] is None or r > d["best"]:
+                        d["best"] = r
+                    d["rssi"] = r
+                d["last"], d["quelle"] = now, str(quelle)[:40]
+                if not d["in_range"]:
+                    d["in_range"] = True
+                    if d["watch"] and not erst:
+                        ev.append(self.event("DA", d, "in Reichweite", now))
+            for t in arten:                       # erster Durchlauf je Art = Basis (alles bekannt)
+                if t in self.baseline:
+                    self.baseline[t] = True
+            ev += self.tick(now, _locked=True)
+        self.save()
+        self.melden(ev)
+        return ev
 
-    def loop(self):
-        while not self.stop.is_set():
-            if self.cfg["auto"]:
+    def tick(self, now=None, _locked=False):
+        """Geraete, die zu lange nicht gesehen wurden, auf 'ausser Reichweite' setzen."""
+        now = now or time.time()
+        ev = []
+        with self.lock:
+            tmo = self.timeout()
+            for d in self.dev.values():
+                if d["in_range"] and now - d.get("last", 0) > tmo:
+                    d["in_range"], d["rssi"] = False, None
+                    if d["watch"]:
+                        ev.append(self.event("WEG", d, "außer Reichweite", now))
+        if not _locked:
+            if ev:
+                self.save()
+            self.melden(ev)
+        return ev
+
+    def melden(self, ev):
+        for e in ev:
+            if self.on_event:
                 try:
-                    self.scan_once()
+                    self.on_event(e)
                 except Exception:
                     pass
-                self.stop.wait(max(10, int(self.cfg["intervall"])))
-            else:
-                self.stop.wait(2)
-
-    def shutdown(self):
-        self.stop.set()
-        self.save()
-
-    # -- Bedienung
-    def set_cfg(self, **kw):
-        with self.lock:
-            self.cfg.update({k: v for k, v in kw.items() if k in self.cfg})
-        self.save()
 
     def items(self, art=None):
         with self.lock:
@@ -318,26 +301,38 @@ class Funk:
         out.sort(key=lambda x: (not x["in_range"], -(x["rssi"] if x["rssi"] is not None else -999), x["anzeige"].lower()))
         return out
 
-    def watch(self, key, on):
+    def view(self):
         with self.lock:
-            if key in self.dev:
-                self.dev[key]["watch"] = bool(on)
-        self.save()
+            return {"cfg": dict(self.cfg), "dev": self.items(), "events": self.events[-40:],
+                    "quellen": {k: dict(v) for k, v in self.quellen.items()}, "zeit": time.time()}
 
-    def ack(self, key=None):
+    def act(self, b):
+        """Bedienung von einem Client: watch, ack, rename, vergessen, cfg."""
+        a, key = b.get("aktion"), b.get("key")
         with self.lock:
-            for k, d in self.dev.items():
-                if key is None or k == key:
-                    d["neu"] = False
+            d = self.dev.get(key) if key else None
+            if a == "watch" and d:
+                d["watch"] = bool(b.get("wert"))
+            elif a == "ack":
+                for k, x in self.dev.items():
+                    if not key or k == key:
+                        x["neu"] = False
+            elif a == "rename" and d:
+                d["usernm"] = str(b.get("wert", "")).strip()[:80]
+            elif a == "vergessen" and key:
+                self.dev.pop(key, None)
+            elif a == "cfg" and isinstance(b.get("wert"), dict):
+                w = b["wert"]
+                if "auto" in w:
+                    self.cfg["auto"] = bool(w["auto"])
+                if "intervall" in w:
+                    self.cfg["intervall"] = max(10, min(3600, int(w["intervall"])))
+                for k in ("wlan", "ble", "push"):
+                    if k in w:
+                        self.cfg[k] = bool(w[k])
+                if "ton" in w:
+                    self.cfg["ton"] = str(w["ton"])[:40]
+            else:
+                return False
         self.save()
-
-    def rename(self, key, name):
-        with self.lock:
-            if key in self.dev:
-                self.dev[key]["usernm"] = name.strip()
-        self.save()
-
-    def vergessen(self, key):
-        with self.lock:
-            self.dev.pop(key, None)
-        self.save()
+        return True

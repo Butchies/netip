@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private Button swAway;
     private String mode = "home";
     private boolean pageOk;
+    private FunkScanner scanner;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -342,6 +343,43 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         web.loadUrl(u);
+        startScanner();
+    }
+
+    private void startScanner() {
+        if (scanner != null) scanner.stop();
+        String c = prefs.getString("code", "");
+        if (c.isEmpty()) return;
+        java.util.ArrayList<String> need = new java.util.ArrayList<String>();
+        need.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
+        if (android.os.Build.VERSION.SDK_INT >= 31) need.add("android.permission.BLUETOOTH_SCAN");
+        if (android.os.Build.VERSION.SDK_INT >= 33) need.add("android.permission.NEARBY_WIFI_DEVICES");
+        java.util.ArrayList<String> miss = new java.util.ArrayList<String>();
+        for (String p : need) if (checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) miss.add(p);
+        if (!miss.isEmpty() && !prefs.getBoolean("asked", false)) {
+            prefs.edit().putBoolean("asked", true).apply();
+            requestPermissions(miss.toArray(new String[0]), 7);
+        }
+        scanner = new FunkScanner(this, prefs.getString("url", HOME_URL), c);
+        scanner.start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        startScanner();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        startScanner();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (scanner != null) scanner.stop();
     }
 
     @Override

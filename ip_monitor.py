@@ -848,25 +848,22 @@ class FunkRow(ctk.CTkFrame):
         self.sig.grid(row=0, column=3, rowspan=2, padx=10)
         self.w = button(self, "Überwachen", self.toggle, "soft", width=112, height=32)
         self.w.grid(row=0, column=4, rowspan=2, padx=4)
-        self.g = button(self, "Gesehen", lambda: app.funk.ack(self.d["key"]) or app.refresh_funk(), "primary", width=84, height=32)
+        self.g = button(self, "Gesehen", lambda: app.funk_act("ack", self.d["key"]), "primary", width=84, height=32)
         self.x = button(self, "✕", self.forget, "white", width=34, height=32)
         self.x.grid(row=0, column=6, rowspan=2, padx=(4, 12))
         self.n.bind("<Button-1>", lambda e: self.rename())
 
     def toggle(self):
-        self.app.funk.watch(self.d["key"], not self.d["watch"])
-        self.app.refresh_funk()
+        self.app.funk_act("watch", self.d["key"], not self.d["watch"])
 
     def forget(self):
-        self.app.funk.vergessen(self.d["key"])
-        self.app.refresh_funk()
+        self.app.funk_act("vergessen", self.d["key"])
 
     def rename(self):
         dlg = ctk.CTkInputDialog(text="Name für dieses Gerät:", title="Umbenennen")
         v = dlg.get_input()
         if v is not None:
-            self.app.funk.rename(self.d["key"], v)
-            self.app.refresh_funk()
+            self.app.funk_act("rename", self.d["key"], v)
 
     def update(self, d):
         self.d = d
@@ -902,40 +899,38 @@ class FunkRow(ctk.CTkFrame):
 
 
 class FunkPage(Page):
-    title, subtitle = "Funk-Umgebung", "WLAN-Netze und Bluetooth-Geräte in Reichweite – auch ohne Verbindung. Läuft nur auf diesem PC."
+    title, subtitle = "Funk-Umgebung", "WLAN-Netze und Bluetooth-Geräte in Reichweite – auch ohne Verbindung. Alles läuft über den Server (NAS), PC und Handy liefern die Funde."
 
     def build(self):
-        f = self.app.funk
         top = card(self.body)
         top.pack(fill="x", pady=7, padx=4)
         r1 = ctk.CTkFrame(top, fg_color="transparent")
         r1.pack(fill="x", padx=20, pady=(16, 6))
-        self.sw = ctk.CTkSwitch(r1, text="Automatisch überwachen", command=self.set_auto, progress_color=C["blue"], font=font(14, "bold"), text_color=C["ink"])
+        self.sw = ctk.CTkSwitch(r1, text="Überwachung aktiv (alle Geräte)", command=self.set_auto, progress_color=C["blue"], font=font(14, "bold"), text_color=C["ink"])
         self.sw.pack(side="left")
-        if f.cfg["auto"]:
-            self.sw.select()
         self.iv = seg(r1, ["30 Sek.", "1 Min.", "5 Min."], self.set_iv, 240)
-        self.iv.set({30: "30 Sek.", 60: "1 Min.", 300: "5 Min."}.get(f.cfg["intervall"], "30 Sek."))
         self.iv.pack(side="right")
         label(r1, "Prüfung alle", 12, color=C["mu"]).pack(side="right", padx=8)
         r2 = ctk.CTkFrame(top, fg_color="transparent")
         r2.pack(fill="x", padx=20, pady=(0, 6))
         self.cw = ctk.CTkCheckBox(r2, text="WLAN-Netze", command=self.set_types, fg_color=C["blue"], font=font(13), text_color=C["ink"])
         self.cb = ctk.CTkCheckBox(r2, text="Bluetooth", command=self.set_types, fg_color=C["blue"], font=font(13), text_color=C["ink"])
-        for c, k in ((self.cw, "wlan"), (self.cb, "ble")):
-            if f.cfg[k]:
-                c.select()
-            c.pack(side="left", padx=(0, 18))
+        self.cw.pack(side="left", padx=(0, 18))
+        self.cb.pack(side="left", padx=(0, 18))
         self.scanb = button(r2, "Jetzt suchen", self.scan_now, "primary", width=130, height=34)
         self.scanb.pack(side="right")
         lib = sounds.library()
         self.tonmap = {n: i for i, n in lib}
-        names = ["Kein Ton"] + [n for _, n in lib]
-        self.ton = ctk.CTkOptionMenu(r2, values=names, command=self.set_ton, width=210, fg_color=C["sky"], button_color=C["blue"],
-                                     text_color=C["ink"], dropdown_font=font(12), font=font(12))
-        self.ton.set(sounds.label(f.cfg["ton"]) if f.cfg["ton"] else "Kein Ton")
+        self.ton = ctk.CTkOptionMenu(r2, values=["Kein Ton"] + [n for _, n in lib], command=self.set_ton, width=210, fg_color=C["sky"],
+                                     button_color=C["blue"], text_color=C["ink"], dropdown_font=font(12), font=font(12))
         self.ton.pack(side="right", padx=8)
         label(r2, "Alarmton", 12, color=C["mu"]).pack(side="right")
+        r3 = ctk.CTkFrame(top, fg_color="transparent")
+        r3.pack(fill="x", padx=20, pady=(0, 6))
+        self.me = ctk.CTkCheckBox(r3, text="Dieser PC sucht mit (WLAN/Bluetooth dieses Rechners)", command=self.set_me, fg_color=C["blue"], font=font(13), text_color=C["ink"])
+        self.me.pack(side="left")
+        if self.app.gui.get("funk_scan", True):
+            self.me.select()
         self.st = label(top, "", 12, color=C["mu"], anchor="w", justify="left", wraplength=820)
         self.st.pack(fill="x", padx=20, pady=(0, 14))
         bar = ctk.CTkFrame(self.body, fg_color="transparent")
@@ -943,63 +938,72 @@ class FunkPage(Page):
         self.f = seg(bar, ["WLAN", "Bluetooth", "Überwacht", "Neu", "Alle"], lambda v: self.refresh(), 440)
         self.f.set("WLAN")
         self.f.pack(side="left")
-        button(bar, "Alle bestätigen", lambda: (f.ack(), self.refresh()), "soft", width=130, height=34).pack(side="right", padx=4)
+        button(bar, "Alle bestätigen", lambda: self.app.funk_act("ack"), "soft", width=130, height=34).pack(side="right", padx=4)
         self.box = ctk.CTkFrame(self.body, fg_color="transparent")
         self.box.pack(fill="x", padx=4)
         self.lst = RowList(self.box, lambda p, d: FunkRow(p, d, self.app), "Noch nichts gefunden. „Jetzt suchen“ drücken.")
         c = self.section("Ereignisse", "Neu entdeckte Funkgeräte und Überwachte, die in Reichweite kommen oder weg sind.")
-        self.evbox = c.inner
         self.evl = label(c.inner, "", 12, anchor="w", justify="left", wraplength=820)
         self.evl.pack(fill="x")
-        self.tick()
+        self.cfg_seen = None
+        self.refresh()
+
+    def cfg(self):
+        return (self.app.D.get("funk") or {}).get("cfg", {})
 
     def set_auto(self):
-        self.app.funk.set_cfg(auto=bool(self.sw.get()))
+        self.app.funk_act("cfg", None, {"auto": bool(self.sw.get())})
         if self.sw.get():
             self.scan_now()
 
     def set_iv(self, v):
-        self.app.funk.set_cfg(intervall={"30 Sek.": 30, "1 Min.": 60, "5 Min.": 300}[v])
+        self.app.funk_act("cfg", None, {"intervall": {"30 Sek.": 30, "1 Min.": 60, "5 Min.": 300}[v]})
 
     def set_types(self):
-        self.app.funk.set_cfg(wlan=bool(self.cw.get()), ble=bool(self.cb.get()))
+        self.app.funk_act("cfg", None, {"wlan": bool(self.cw.get()), "ble": bool(self.cb.get())})
+
+    def set_me(self):
+        self.app.gui["funk_scan"] = bool(self.me.get())
+        save_gui(self.app.gui)
 
     def set_ton(self, name):
         sid = self.tonmap.get(name, "")
-        self.app.funk.set_cfg(ton=sid)
+        self.app.funk_act("cfg", None, {"ton": sid})
         if sid:
             sounds.play(sid)
 
     def scan_now(self):
-        if self.app.funk.scanning:
-            return
         self.scanb.configure(text="Suche läuft …", state="disabled")
-        self.app.bg(self.app.funk.scan_once, lambda r: (self.scanb.configure(text="Jetzt suchen", state="normal"), self.refresh()))
-
-    def tick(self):
-        try:
-            if self.winfo_exists():
-                if self.winfo_ismapped():
-                    self.refresh()
-                self.after(1500, self.tick)
-        except tk.TclError:
-            pass
+        self.app.bg(self.app.funk_scan_once, lambda r: (self.scanb.configure(text="Jetzt suchen", state="normal"), self.app.poke.set()))
 
     def refresh(self):
-        f = self.app.funk
+        F = self.app.D.get("funk")
+        if not F:
+            return
+        cfg = F["cfg"]
+        if cfg != self.cfg_seen:
+            self.cfg_seen = dict(cfg)
+            (self.sw.select if cfg["auto"] else self.sw.deselect)()
+            self.iv.set({30: "30 Sek.", 60: "1 Min.", 300: "5 Min."}.get(cfg["intervall"], "30 Sek."))
+            (self.cw.select if cfg["wlan"] else self.cw.deselect)()
+            (self.cb.select if cfg["ble"] else self.cb.deselect)()
+            self.ton.set(sounds.label(cfg["ton"]) if cfg["ton"] else "Kein Ton")
         art = {"WLAN": "wlan", "Bluetooth": "ble", "Überwacht": "watch", "Neu": "neu", "Alle": None}[self.f.get()]
-        items = f.items(art)
-        self.lst.empty.configure(text="Nichts in dieser Liste. „Jetzt suchen“ drücken oder die automatische Überwachung einschalten.")
+        items = [d for d in F["dev"] if art is None or (art == "watch" and d["watch"]) or (art == "neu" and d["neu"]) or d["typ"] == art]
+        self.lst.empty.configure(text="Nichts in dieser Liste. „Jetzt suchen“ drücken oder die Überwachung einschalten.")
         self.lst.sync(items, lambda x: x["key"])
-        st = []
-        for k, n in (("wlan", "WLAN"), ("ble", "Bluetooth")):
-            if f.status[k] not in ("", funk.STATUS_OK):
-                st.append(f"{n}: {f.status[k]}")
-        last = time.strftime("%H:%M:%S", time.localtime(f.last_scan)) if f.last_scan else "noch nicht"
-        n_in = sum(1 for d in f.dev.values() if d["in_range"])
-        self.st.configure(text=f"Letzte Suche: {last}  ·  {n_in} Geräte in Reichweite" + ("\n" + "\n".join(st) if st else "") +
+        n_in = sum(1 for d in F["dev"] if d["in_range"])
+        q = F.get("quellen", {})
+        quellen = "  ·  ".join(f"{k} ({time.strftime('%H:%M:%S', time.localtime(v['zeit']))})" for k, v in q.items()) or "noch kein Scanner hat gemeldet"
+        hint = []
+        for k, v in q.items():
+            for n, t in (("WLAN", "wlan"), ("Bluetooth", "ble")):
+                m = v.get("status", {}).get(t)
+                if m and m != funk.STATUS_OK:
+                    hint.append(f"{k} – {n}: {m}")
+        self.st.configure(text=f"{n_in} Geräte in Reichweite  ·  Scanner: {quellen}" + ("\n" + "\n".join(hint) if hint else "") +
                           "\nDie Entfernung ist nur eine grobe Schätzung aus der Signalstärke.")
-        ev = f.events[-12:][::-1]
+        ev = F["events"][-12:][::-1]
         self.evl.configure(text="\n".join(f"{e['zeit'][5:16]}   {e['art']:<4}  {'WLAN' if e['typ'] == 'wlan' else 'BT  '}  {e['name']}  –  {e['text']}" for e in ev) or "Noch keine Ereignisse.")
 
 
@@ -1659,9 +1663,7 @@ class App(ctk.CTk):
         self.conn_ok, self.poke = None, threading.Event()
         self.ctrl_srv = None
         sounds.init(DATA_DIR)
-        self.funk = funk.Funk(DATA_DIR)
-        self.funk.on_event = lambda e: self.q.put(("funk", e))
-        self.funk.start()
+        self.funk_last = None
         self.start_engine()
         self.build_ui()
         self.toast_w = Toast(self)
@@ -1669,6 +1671,7 @@ class App(ctk.CTk):
         self.start_tray()
         self.start_control()
         threading.Thread(target=self.poller, daemon=True).start()
+        threading.Thread(target=self.funk_scanner, daemon=True).start()
         self.after(100, self.pump)
         self.after(1000, self.alarm_tick)
         self.show("dash")
@@ -1795,10 +1798,29 @@ class App(ctk.CTk):
                 pass
         K.ANIM.tween(0.28, mv)
 
-    def refresh_funk(self):
-        pg = self.pages.get("funk")
-        if pg:
-            pg.refresh()
+    def funk_act(self, aktion, key=None, wert=None):
+        self.post("/api/funk/act", {"aktion": aktion, "key": key, "wert": wert})
+
+    def funk_scan_once(self):
+        """Funk-Umgebung dieses PCs abfragen und an den Server melden."""
+        cfg = (self.D.get("funk") or {}).get("cfg", {})
+        found, arten, status = funk.lokal_scannen(cfg.get("wlan", True), cfg.get("ble", True))
+        self.api.req("/api/funk/scan", {"quelle": socket.gethostname()[:30] or "PC", "liste": found, "arten": arten, "status": status})
+
+    def funk_scanner(self):
+        while not self.quitting:
+            cfg = (self.D.get("funk") or {}).get("cfg")
+            wait = 5
+            if cfg and cfg.get("auto") and self.gui.get("funk_scan", True) and self.conn_ok:
+                try:
+                    self.funk_scan_once()
+                except Exception:
+                    pass
+                wait = max(10, int(cfg.get("intervall", 30)))
+            for _ in range(wait):
+                if self.quitting:
+                    return
+                time.sleep(1)
 
     def toast(self, text, bad=False):
         self.toast_w.show(text, bad)
@@ -1847,6 +1869,12 @@ class App(ctk.CTk):
                 if n % 2 == 0:
                     self.q.put(("data", "neu", self.api.req("/api/neu", timeout=6).get("liste", [])))
                     self.q.put(("data", "traffic", self.api.req("/api/traffic", timeout=6)))
+                try:
+                    self.q.put(("data", "funk", self.api.req("/api/funk", timeout=6)))
+                except ApiAuth:
+                    raise
+                except Exception:
+                    pass
                 if n % 6 == 0 or "settings" not in self.D:
                     self.q.put(("data", "settings", self.api.req("/api/settings", timeout=6)))
                 self.q.put(("conn", True, ""))
@@ -1868,16 +1896,11 @@ class App(ctk.CTk):
                         it[1](it[2])
                     except Exception as e:
                         print("Fehler:", e, file=sys.stderr)
-                elif it[0] == "funk":
-                    e = it[1]
-                    self.toast(f"Funk: {e['name']} – {e['text']}", e["art"] == "WEG")
-                    if self.funk.cfg["ton"]:
-                        self.play(self.funk.cfg["ton"])
-                    if self.cur != "funk":
-                        self.navb["funk"].configure(text="  ✺   Funk-Umgebung   ●")
                 elif it[0] == "data":
                     self.D[it[1]] = it[2]
                     changed.add(it[1])
+                    if it[1] == "funk":
+                        self.on_funk(it[2])
                 elif it[0] == "conn":
                     if it[1] != self.conn_ok:
                         self.conn_ok = it[1]
@@ -1911,6 +1934,21 @@ class App(ctk.CTk):
     def play(self, sid):
         if sid and self.sound_on():
             sounds.play(sid)
+
+    def on_funk(self, F):
+        ev = F.get("events", [])
+        last = max([e["id"] for e in ev], default=0)
+        if self.funk_last is None:
+            self.funk_last = last
+            return
+        for e in ev:
+            if e["id"] > self.funk_last:
+                self.toast(f"Funk: {e['name']} – {e['text']}", e["art"] == "WEG")
+                if F["cfg"].get("ton"):
+                    self.play(F["cfg"]["ton"])
+                if self.cur != "funk":
+                    self.navb["funk"].configure(text="  ✺   Funk-Umgebung   ●")
+        self.funk_last = max(self.funk_last, last)
 
     def on_state(self):
         devs = self.D["state"]["devices"]
@@ -2018,7 +2056,6 @@ class App(ctk.CTk):
         try:
             core.save_hist()
             core.STOP.set()
-            self.funk.shutdown()
         except Exception:
             pass
         try:

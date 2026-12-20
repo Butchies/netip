@@ -22,6 +22,7 @@ import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import funk as funkmod
 import geraet_auslesen as ga
 
 VERSION = "2.0.17"
@@ -843,7 +844,7 @@ button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;w
 .hdr label.mu{color:#fff}
 .dev .bdg{animation:pulse 2.4s ease-in-out infinite}
 @keyframes pulse{50%{transform:scale(1.06)}}
-@media(max-width:700px){.hdr{order:-9}#cards{order:-8}#lastcard{order:-7}#newcard{order:-6}#rangecard{order:-5}main{padding:12px 12px 34px;gap:14px}h1{font-size:22px}.card{padding:16px;border-radius:16px}.map{transform:scale(.52);transform-origin:top left;margin:0;height:250px}#rangecard .rgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}}
+@media(max-width:700px){.hdr{order:-9}#cards{order:-8}#funkcard{order:-4}#lastcard{order:-7}#newcard{order:-6}#rangecard{order:-5}main{padding:12px 12px 34px;gap:14px}h1{font-size:22px}.card{padding:16px;border-radius:16px}.map{transform:scale(.52);transform-origin:top left;margin:0;height:250px}#rangecard .rgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #8b97f0;outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body class="vb">
@@ -869,6 +870,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <section class="card" id="newcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div><h2>Neue Geräte <span id="ncnt" class="pill" style="background:#e8f0ff;color:var(--ac)" hidden></span></h2><div class="mu" style="font-size:13px">Das Programm sucht alle 5 Minuten im Netz. Alles, was nach dem ersten Scan neu auftaucht, bleibt hier stehen, bis du es mit „Gesehen“ bestätigst.</div></div>
 <div class="row" style="gap:8px"><span id="nflt" class="row" style="gap:6px"></span><button class="btn2" data-act="nackall">Alle als bekannt markieren</button></div></div>
 <div id="nlist"></div></section>
+<section class="card" id="funkcard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><div><h2>Funk-Umgebung <span id="fcnt" class="pill" style="background:#e8f0ff;color:var(--ac)" hidden></span></h2><div class="mu" style="font-size:13px" id="finfo">WLAN-Netze und Bluetooth-Geräte in Reichweite. PC und Handy melden ihre Funde an diesen Server.</div></div>
+<div class="row" style="gap:8px"><span id="fflt" class="row" style="gap:6px"></span><button class="btn2" data-act="fauto" id="fautob">Überwachung</button><button class="btn2" data-act="fack">Alle bestätigen</button></div></div>
+<div id="flist" style="display:grid;gap:8px"></div><div id="fev" class="mu" style="font-size:13px;margin-top:10px;white-space:pre-line"></div></section>
 
 <section class="card" id="lastcard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Zuletzt online / offline</h2>
 <div class="row" style="gap:8px"><label for="lsort" class="mu" style="font-size:14px">Sortieren</label><select id="lsort" class="in" style="width:auto;padding:8px 12px;font-size:14px"><option value="status">Offline zuerst</option><option value="on">Zuletzt online</option><option value="off">Zuletzt offline</option><option value="name">Name</option></select></div></div>
@@ -1052,7 +1056,21 @@ function renderNeu(){const nn=NL.filter(x=>x.neu).length,c=$('#ncnt');c.hidden=!
  $('#nflt').innerHTML=[['n','Neu ('+nn+')'],['a','Alle erkannten ('+NL.length+')']].map(x=>`<button class="pv" style="min-height:38px;padding:0 14px;font-size:14px" aria-pressed="${NF===x[0]}" data-act="nf" data-v="${x[0]}">${x[1]}</button>`).join('');
  const rows=NL.filter(x=>NF==='a'||x.neu);
  $('#nlist').innerHTML=rows.map(x=>`<div class="nrow"><span class="nb ${x.neu?'':'old'}">${x.neu?'NEU':'bekannt'}</span><div style="min-width:0"><div class="nm2">${esc(x.name||'(ohne Namen)')}</div><div class="mono mu" style="font-size:12px">${esc(x.ip)}${x.mac?' · '+esc(x.mac):''}</div></div><div class="mu" style="font-size:13px">${x.erst?'beim Erstscan':'entdeckt '+esc(x.zeit)}</div><div class="row" style="gap:6px;justify-content:flex-end">${x.ueberwacht?'<span class="tag2">überwacht</span>':`<button class="btn2" data-act="nwatch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}">Überwachen</button>`}${x.neu?`<button class="btn2" data-act="nack" data-k="${esc(x.key)}">Gesehen</button>`:''}</div></div>`).join('')||'<div class="mu">'+(NF==='n'?'Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.':'Noch nichts erkannt.')+'</div>'}
-async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl();renderLast();renderRange();loadNeu()}catch(e){}}
+
+let FK=null,FV='wlan';
+async function loadFunk(){try{FK=await (await fetch('/api/funk')).json();renderFunk()}catch(e){}}
+function dist(r,t){if(r==null)return '';const d=Math.max(.3,Math.min(99,Math.pow(10,((t==='wlan'?-40:-59)-r)/27)));return d<1?'< 1 m':'ca. '+(d>=3?Math.round(d):d.toFixed(1))+' m'}
+function renderFunk(){if(!FK)return;const dv=FK.dev,n=dv.filter(d=>d.in_range).length;$('#fcnt').hidden=!n;$('#fcnt').textContent=n+' in Reichweite';
+ $('#fflt').innerHTML=[['wlan','WLAN'],['ble','Bluetooth'],['watch','Überwacht'],['neu','Neu']].map(([k,t])=>`<button class="pv" style="min-height:36px;padding:0 12px" aria-pressed="${FV===k}" data-act="fview" data-v="${k}">${t}</button>`).join('');
+ $('#fautob').textContent='Überwachung: '+(FK.cfg.auto?'an':'aus');
+ const L=dv.filter(d=>FV==='watch'?d.watch:FV==='neu'?d.neu:d.typ===FV);
+ $('#flist').innerHTML=L.map(d=>`<div class="row" style="gap:10px;padding:10px 12px;border:1px solid var(--bd);border-radius:14px;background:#fff;flex-wrap:wrap"><span class="pill" style="background:${d.typ==='wlan'?'#2f6bff':'#7a5cff'};color:#fff">${d.typ==='wlan'?'WLAN':'BT'}</span>${d.neu?'<span class="pill" style="background:#f59e0b;color:#fff">NEU</span>':''}<div style="flex:1;min-width:140px"><b>${esc(d.anzeige)}</b><div class="mono mu" style="font-size:12px">${esc(d.mac)}${d.vendor?' · '+esc(d.vendor):''}${d.kanal?' · Kanal '+esc(d.kanal):''}</div></div><div class="mu" style="font-size:13px;text-align:right">${d.in_range?'<b style="color:var(--ac)">'+d.rssi+' dBm</b><br>'+dist(d.rssi,d.typ):'außer Reichweite'}</div><button class="btn2" style="min-height:36px" data-act="fwatch" data-k="${esc(d.key)}" data-w="${d.watch?0:1}">${d.watch?'✓ Überwacht':'Überwachen'}</button>${d.neu?`<button class="btn" style="min-height:36px" data-act="fack1" data-k="${esc(d.key)}">Gesehen</button>`:''}</div>`).join('')||'<div class="mu">Noch nichts gefunden. Es braucht einen Scanner (PC-Programm oder Handy-App).</div>';
+ const q=Object.entries(FK.quellen||{}).map(([k,v])=>k+' ('+new Date(v.zeit*1000).toLocaleTimeString()+')').join(' · ');
+ $('#finfo').textContent='Scanner: '+(q||'noch keiner aktiv')+'. Entfernung nur grob geschätzt.';
+ $('#fev').textContent=FK.events.slice(-8).reverse().map(e=>e.zeit.slice(5,16)+'  '+e.art+'  '+e.name+' – '+e.text).join('\n')}
+async function fact(b){await post('/api/funk/act',b);loadFunk()}
+
+async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl();renderLast();renderRange();loadNeu();loadFunk()}catch(e){}}
 function kv(o){return Object.entries(o||{}).map(([k,v])=>'<span class="mu">'+esc(k)+':</span> '+esc(v)).join('<br>')}
 async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+' aus …</div>';$('#extra').scrollIntoView({behavior:'smooth'});
  const d=await (await fetch('/api/scan?ip='+ip)).json();if(d.fehler){$('#extra').innerHTML='<div class="card" style="color:#9b1c24">'+esc(d.fehler)+'</div>';return}
@@ -1077,7 +1095,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  else if(a==='nf'){NF=b.dataset.v;renderNeu()}
  else if(a==='nwatch'){await post('/api/add',{ip:ip,name:b.dataset.name});await load()}
  else if(a==='nack'){await post('/api/neu/ack',{key:b.dataset.k});loadNeu()}
- else if(a==='nackall'){await post('/api/neu/ack',{all:true});loadNeu()}
+ else if(a==='fview'){FV=b.dataset.v;renderFunk()}else if(a==='fwatch'){fact({aktion:'watch',key:b.dataset.k,wert:b.dataset.w==='1'})}else if(a==='fack1'){fact({aktion:'ack',key:b.dataset.k})}else if(a==='fack'){fact({aktion:'ack'})}else if(a==='fauto'){fact({aktion:'cfg',wert:{auto:!FK.cfg.auto}})}else if(a==='nackall'){await post('/api/neu/ack',{all:true});loadNeu()}
  else if(a==='rscan')rscan();else if(a==='rf'){RF=b.dataset.v;renderRange()}
  else if(a==='rsel'){if(R){R.hosts.filter(h=>h.belegt&&!(S&&S.devices.some(d=>d.ip===h.ip))).forEach(h=>RSEL.add(h.ip));renderRange()}}
  else if(a==='rclr'){RSEL=new Set();renderRange()}else if(a==='rgo')rgo()
@@ -1241,6 +1259,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps({"liste": neu_list()}))
             if u.path == "/api/settings":
                 return self.send(200, json.dumps(settings()))
+            if u.path == "/api/funk":
+                return self.send(200, json.dumps(FUNK.view()))
             if u.path == "/api/config":                      # alles zum Abgleich PC <-> NAS
                 with LOCK:
                     out = {"devices": [dict(d) for d in cfg["devices"]], "interval": cfg["interval"], "fails": cfg["fails"],
@@ -1353,6 +1373,13 @@ class H(BaseHTTPRequestHandler):
                     save_cfg()
                 if len(str(b.get("zugangscode", ""))) >= 8:
                     set_token(str(b["zugangscode"]))
+            elif u.path == "/api/funk/scan":                 # Funde eines Scanners (PC, Handy) einarbeiten
+                f = [x for x in b.get("liste", []) if isinstance(x, dict)]
+                ev = FUNK.ingest(str(b.get("quelle", "Scanner")), f, [t for t in b.get("arten", []) if t in ("wlan", "ble")],
+                                 b.get("status") if isinstance(b.get("status"), dict) else {})
+                return self.send(200, json.dumps({"neu": len(ev), "gesamt": len(FUNK.dev)}))
+            elif u.path == "/api/funk/act":
+                return self.send(200 if FUNK.act(b) else 400, json.dumps({"ok": True}))
             elif u.path == "/api/config":                    # Geraete und Einstellungen uebernehmen (Geraete werden ergaenzt/aktualisiert)
                 n_new = 0
                 with LOCK:
@@ -1442,8 +1469,33 @@ def make_server(host, port, cert=None, key=None):
     return srv
 
 
+FUNK = None
+
+
+def funk_init():
+    global FUNK
+    if FUNK is None:
+        FUNK = funkmod.Funk(DATA_DIR)
+
+        def melden(e):
+            if FUNK.cfg.get("push", True):
+                threading.Thread(target=push_event, daemon=True, args=(
+                    "Funk-Umgebung", f"{e['name']} – {e['text']}", "hoch" if e["art"] != "NEU" else "normal",
+                    "satellite")).start()
+        FUNK.on_event = melden
+
+
+def funk_loop():
+    while not STOP.wait(10):
+        try:
+            FUNK.tick()
+        except Exception:
+            pass
+
+
 def start_engine():
-    for fn in (monitor_loop, traffic_loop, discover_loop):
+    funk_init()
+    for fn in (monitor_loop, traffic_loop, discover_loop, funk_loop):
         threading.Thread(target=fn, daemon=True).start()
 
 
