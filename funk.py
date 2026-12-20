@@ -48,6 +48,37 @@ def staerke_prozent(rssi):
     return int(max(0, min(100, (rssi + 100) * 100 / 60)))     # -100 dBm = 0 %, -40 dBm = 100 %
 
 
+
+# ------------------------------------------------------------------ Kategorien
+KATEGORIEN = ["FRITZ!Box", "Router/WLAN-Netz", "Handy", "Kopfhörer/Audio", "Smartwatch/Fitness", "TV/Streaming", "Drucker", "Kamera",
+              "Smart Home", "Computer/Laptop", "Tracker", "Auto", "Sonstige"]
+_KAT_REGELN = [
+    ("Tracker", ["airtag", "smarttag", "tile", "chipolo", "tracker"]),
+    ("FRITZ!Box", ["fritz"]),
+    ("Kopfhörer/Audio", ["airpods", "buds", "headphone", "kopfh", "earbuds", "headset", "wh-1000", "wf-1000", "jbl", "bose", "beats", "sonos",
+                         "soundbar", "speaker", "lautsprecher", "echo", "marshall", "boombox", "soundcore", "anker"]),
+    ("Smartwatch/Fitness", ["watch", "amazfit", "garmin", "fenix", "forerunner", "band", "fitbit", "whoop", "huami", "polar", "suunto", "mi band"]),
+    ("Handy", ["iphone", "galaxy", "pixel", "redmi", "poco", "oneplus", "huawei", "xiaomi", "handy", "phone", "oppo", "realme", "motorola", "nothing"]),
+    ("TV/Streaming", ["bravia", "webos", "firetv", "fire tv", "chromecast", "roku", "apple tv", "appletv", "smarttv", "smart tv", "tv", "shield"]),
+    ("Drucker", ["printer", "drucker", "laserjet", "officejet", "deskjet", "epson", "brother", "canon", "envy"]),
+    ("Kamera", ["cam", "camera", "eufycam", "ipcam", "webcam", "kamera", "eufy", "reolink", "wyze", "arlo", "ring", "doorbell", "klingel"]),
+    ("Smart Home", ["tuya", "shelly", "esp", "plug", "steckdose", "hue", "zigbee", "lamp", "licht", "sensor", "thermo", "tado", "homematic",
+                    "ruuvi", "smart", "bulb", "wiz", "yeelight", "govee", "switchbot", "lock"]),
+    ("Computer/Laptop", ["laptop", "desktop", "macbook", "thinkpad", "notebook", "surface", "-pc", "pc-", "imac", "mac mini", "dell", "lenovo", "asus"]),
+    ("Auto", ["bmw", "audi", "tesla", "mercedes", "volkswagen", "carplay", "car ", "mazda", "skoda", "opel", "ford"]),
+]
+
+
+def kategorie_raten(typ, name, vendor=""):
+    t = f"{name} {vendor}".lower()
+    tokens = set(re.findall(r"[a-z0-9]+", t))
+    for kat, kws in _KAT_REGELN:
+        for kw in kws:
+            if (len(kw) >= 5 and kw in t) or (len(kw) < 5 and (kw in tokens or (not kw.isalnum() and kw in t))):
+                return kat
+    return "Router/WLAN-Netz" if typ == "wlan" else "Sonstige"
+
+
 # ------------------------------------------------------------------ WLAN
 def parse_netsh(text):
     """Ausgabe von 'netsh wlan show networks mode=bssid' lesen (deutsch und englisch)."""
@@ -297,13 +328,15 @@ class Funk:
                 x = dict(d)
                 x["key"] = key
                 x["anzeige"] = d.get("usernm") or d["name"]
+                x["kat"] = d.get("kat_user") or kategorie_raten(d["typ"], d["name"], d.get("vendor", ""))
+                x["kat_auto"] = not d.get("kat_user")
                 out.append(x)
         out.sort(key=lambda x: (not x["in_range"], -(x["rssi"] if x["rssi"] is not None else -999), x["anzeige"].lower()))
         return out
 
     def view(self):
         with self.lock:
-            return {"cfg": dict(self.cfg), "dev": self.items(), "events": self.events[-40:],
+            return {"cfg": dict(self.cfg), "kategorien": KATEGORIEN, "dev": self.items(), "events": self.events[-40:],
                     "quellen": {k: dict(v) for k, v in self.quellen.items()}, "zeit": time.time()}
 
     def act(self, b):
@@ -319,6 +352,12 @@ class Funk:
                         x["neu"] = False
             elif a == "rename" and d:
                 d["usernm"] = str(b.get("wert", "")).strip()[:80]
+            elif a == "kategorie" and d:
+                w = str(b.get("wert", ""))
+                if w in KATEGORIEN:
+                    d["kat_user"] = w
+                else:
+                    d.pop("kat_user", None)                # leer = wieder automatisch
             elif a == "vergessen" and key:
                 self.dev.pop(key, None)
             elif a == "cfg" and isinstance(b.get("wert"), dict):

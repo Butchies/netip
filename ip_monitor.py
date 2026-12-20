@@ -846,12 +846,18 @@ class FunkRow(ctk.CTkFrame):
         self.s.grid(row=1, column=2, sticky="nw", pady=(0, 9), padx=6)
         self.sig = label(self, "", 12, "bold", color=C["blue2"], anchor="e", justify="right")
         self.sig.grid(row=0, column=3, rowspan=2, padx=10)
+        self.kat = ctk.CTkOptionMenu(self, values=["Automatisch"] + funk.KATEGORIEN, command=self.set_kat, width=150, height=28, fg_color=C["sky"],
+                                     button_color=C["blue"], text_color=C["ink"], dropdown_font=font(12), font=font(11))
+        self.kat.grid(row=0, column=4, rowspan=2, padx=(0, 6))
         self.w = button(self, "Überwachen", self.toggle, "soft", width=112, height=32)
-        self.w.grid(row=0, column=4, rowspan=2, padx=4)
+        self.w.grid(row=0, column=5, rowspan=2, padx=4)
         self.g = button(self, "Gesehen", lambda: app.funk_act("ack", self.d["key"]), "primary", width=84, height=32)
         self.x = button(self, "✕", self.forget, "white", width=34, height=32)
-        self.x.grid(row=0, column=6, rowspan=2, padx=(4, 12))
+        self.x.grid(row=0, column=7, rowspan=2, padx=(4, 12))
         self.n.bind("<Button-1>", lambda e: self.rename())
+
+    def set_kat(self, v):
+        self.app.funk_act("kategorie", self.d["key"], "" if v == "Automatisch" else v)
 
     def toggle(self):
         self.app.funk_act("watch", self.d["key"], not self.d["watch"])
@@ -867,13 +873,14 @@ class FunkRow(ctk.CTkFrame):
 
     def update(self, d):
         self.d = d
-        t = (d["anzeige"], d["in_range"], d["rssi"], d["watch"], d["neu"], d["vendor"])
+        t = (d["anzeige"], d["in_range"], d["rssi"], d["watch"], d["neu"], d["vendor"], d["kat"], d["kat_auto"])
         if t == self.cur:
             return
         self.cur = t
         self.typ.configure(text="WLAN" if d["typ"] == "wlan" else "BT", fg_color=C["blue"] if d["typ"] == "wlan" else "#7A5CFF")
         self.n.configure(text=d["anzeige"])
-        info = [d["mac"]]
+        self.kat.set("Automatisch" if d["kat_auto"] else d["kat"])
+        info = [d["kat"], d["mac"]]
         if d["vendor"]:
             info.append(d["vendor"])
         if d.get("kanal"):
@@ -892,7 +899,7 @@ class FunkRow(ctk.CTkFrame):
                          text_color="white" if d["watch"] else C["blue2"])
         if d["neu"]:
             self.bd.place(x=60, y=4)
-            self.g.grid(row=0, column=5, rowspan=2, padx=4)
+            self.g.grid(row=0, column=6, rowspan=2, padx=4)
         else:
             self.bd.place_forget()
             self.g.grid_forget()
@@ -939,6 +946,9 @@ class FunkPage(Page):
         self.f.set("WLAN")
         self.f.pack(side="left")
         button(bar, "Alle bestätigen", lambda: self.app.funk_act("ack"), "soft", width=130, height=34).pack(side="right", padx=4)
+        self.katf = ctk.CTkOptionMenu(bar, values=["Alle Kategorien"] + funk.KATEGORIEN, command=lambda v: self.refresh(), width=190, height=34, fg_color=C["sky"],
+                                      button_color=C["blue"], text_color=C["ink"], dropdown_font=font(12), font=font(12))
+        self.katf.pack(side="right", padx=8)
         self.box = ctk.CTkFrame(self.body, fg_color="transparent")
         self.box.pack(fill="x", padx=4)
         self.lst = RowList(self.box, lambda p, d: FunkRow(p, d, self.app), "Noch nichts gefunden. „Jetzt suchen“ drücken.")
@@ -990,6 +1000,9 @@ class FunkPage(Page):
             self.ton.set(sounds.label(cfg["ton"]) if cfg["ton"] else "Kein Ton")
         art = {"WLAN": "wlan", "Bluetooth": "ble", "Überwacht": "watch", "Neu": "neu", "Alle": None}[self.f.get()]
         items = [d for d in F["dev"] if art is None or (art == "watch" and d["watch"]) or (art == "neu" and d["neu"]) or d["typ"] == art]
+        kf = self.katf.get()
+        if kf != "Alle Kategorien":
+            items = [d for d in items if d["kat"] == kf]
         self.lst.empty.configure(text="Nichts in dieser Liste. „Jetzt suchen“ drücken oder die Überwachung einschalten.")
         self.lst.sync(items, lambda x: x["key"])
         n_in = sum(1 for d in F["dev"] if d["in_range"])
