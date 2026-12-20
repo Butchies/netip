@@ -1,6 +1,6 @@
 ; Inno Setup – baut IP-Monitor-Setup.exe (Startmenü, Desktop, Autostart, Deinstallation)
 #ifndef MyVersion
-  #define MyVersion "1.0"
+  #define MyVersion "2.0"
 #endif
 
 [Setup]
@@ -37,7 +37,7 @@ Name: "{autoprograms}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"
 Name: "{autoprograms}\IP Monitor Mini"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--mini"
 Name: "{autoprograms}\IP Monitor deinstallieren"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Tasks: desktopicon
-Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--no-browser"; Tasks: autostart
+Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--tray"; Tasks: autostart
 
 [Run]
 Filename: "{app}\IP-Monitor.exe"; Description: "IP Monitor jetzt starten"; Flags: nowait postinstall skipifsilent

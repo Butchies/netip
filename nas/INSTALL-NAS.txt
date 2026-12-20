@@ -1,0 +1,58 @@
+IP Monitor auf dem NAS (WD My Cloud OS5, z. B. EX2 Ultra)
+=========================================================
+
+WICHTIG: Dieses Paket ist auf echter NAS-Hardware noch NICHT getestet. Die Start- und Stop-Skripte
+wurden nur auf einem Linux-Rechner mit Python 3.9 simuliert (Einschalten, Ausschalten, Neustart,
+Update, Entfernen). Es wird nichts auf dem NAS installiert, bevor du es selbst tust. Medien und
+Freigaben auf dem NAS werden vom Programm nicht angefasst, es schreibt nur in seinen eigenen Ordner.
+
+Was es macht
+------------
+Auf dem NAS läuft dauerhaft der IP-Monitor-Server: Er prüft deine Geräte rund um die Uhr, führt Protokoll
+und Verlauf und schickt bei Ausfall optional eine Push-Meldung aufs Handy (ntfy). Bedienen kannst du ihn
+- im Windows-Programm (Einstellungen -> "NAS", Adresse und Zugangscode eintragen), oder
+- im Browser / Handy unter http://<NAS-Adresse>:8766/ (dort auch "Einstellungen & Priorität").
+
+Voraussetzung: Python 3 auf dem NAS (laut deinen Angaben ist 3.9.2 vorhanden).
+
+Installation per SSH
+--------------------
+SSH muss in der NAS-Oberfläche eingeschaltet sein. Beispielordner: /mnt/HD/HD_a2/ipmonitor (anpassen).
+1. ipmonitor-nas-ordner.tar.gz auf das NAS kopieren:
+     scp ipmonitor-nas-ordner.tar.gz <benutzer>@<NAS>:/tmp/
+2. Auf dem NAS (SSH):
+     mkdir -p /mnt/HD/HD_a2/ipmonitor && cd /mnt/HD/HD_a2/ipmonitor
+     tar -xzf /tmp/ipmonitor-nas-ordner.tar.gz
+     sh ipmonitor/start.sh /mnt/HD/HD_a2/ipmonitor/ipmonitor        (EIN)
+     sh ipmonitor/stop.sh  /mnt/HD/HD_a2/ipmonitor/ipmonitor        (AUS)
+3. http://<NAS-Adresse>:8766/ öffnen und beim ersten Mal einen Zugangscode (mindestens 8 Zeichen) festlegen.
+   Das geht nur einmal und nur, solange noch kein Code gesetzt ist. Öffne die Seite deshalb gleich nach dem Einschalten.
+Bei dieser Variante startet die Überwachung nach einem NAS-Neustart nicht von allein.
+
+Als App mit Schalter in der NAS-Oberfläche
+------------------------------------------
+Der Ordner ipmonitor ist wie ein WD-Community-App-Paket aufgebaut (apkg.rc, start.sh, stop.sh, ...). Daraus lässt sich mit dem
+Werkzeug mksapkg-OS5 der WD-Community (github.com/JediNite/wdpksrc) eine .bin-Datei bauen, die du unter Apps -> "Manuell
+installieren" einspielst. Dann gibt es den Ein/Aus-Schalter bei "IP Monitor" und die App startet nach einem Neustart wieder.
+Diese .bin ist in diesem Release NICHT enthalten, weil das Werkzeug ein fertiges Fremdprogramm ist, das nur mit deiner Freigabe
+gebaut werden soll.
+
+Einstellungen
+-------------
+Datei ipmonitor.conf im Programmordner (Port, Adresse, optional HTTPS-Zertifikat). Nach Änderung aus- und wieder einschalten.
+Prüfintervall, Priorität je Gerät, Push (ntfy): im Windows-Programm oder in der Weboberfläche.
+
+Von außen erreichbar (Handy unterwegs)
+--------------------------------------
+- Empfohlen: Tailscale (kostenloses privates Netz). Dann musst du keinen Port im Router öffnen. NAS und Handy/PC bekommen
+  eine private Adresse, die du im Windows-Programm als NAS-Adresse einträgst.
+- Alternativ Portfreigabe für Port 8766 im Router auf das NAS (z. B. mit deiner DuckDNS-Adresse). Bei dir steht die Fritzbox hinter
+  einem Internet-Hub (doppeltes NAT), der Port müsste an beiden Geräten freigegeben werden. Dann unbedingt HTTPS
+  (Zertifikat in ipmonitor.conf) und einen langen Zugangscode verwenden. Ohne HTTPS läuft der Zugangscode unverschlüsselt durchs Internet.
+- Handy: Seite im Handy-Browser öffnen -> "Zum Startbildschirm". Als echte installierbare Web-App (PWA) geht das nur mit HTTPS.
+- Push aufs Handy: App "ntfy" installieren und dasselbe Thema abonnieren wie in den Einstellungen.
+
+Aktualisieren / Entfernen
+-------------------------
+Aktualisieren: stop.sh ausführen, den Ordner ipmonitor/app durch die neuen Dateien ersetzen (data/ und ipmonitor.conf behalten),
+start.sh ausführen. Entfernen: stop.sh ausführen und den Ordner löschen.

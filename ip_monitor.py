@@ -1,1417 +1,1936 @@
-#!/usr/bin/env python3
-"""IP Monitor - Webviewer
-Ueberwacht beliebig viele IP-Adressen: EIN / AUS, Antwortzeit, Verfuegbarkeit in %,
-mit dauerhaftem Protokoll (CSV) jedes Wechsels. Geraete auslesen und Netz durchsuchen
-sind eingebaut (geraet_auslesen.py muss im selben Ordner liegen).
-Start: python ip_monitor.py   (oder die gebaute IP-Monitor.exe)
-"""
-import concurrent.futures as cf
-import csv
-import io
-import ipaddress
+# -*- coding: utf-8 -*-
+"""IP Monitor - Fenster-Programm (ohne Browser). Ueberwacht Geraete per IP, lokal auf diesem PC oder
+von einem NAS-Server aus (Einstellungen -> Verbindung)."""
 import json
+import math
 import os
-import re
+import queue
+import secrets
 import socket
 import subprocess
 import sys
 import threading
 import time
-import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+import tkinter as tk
+import urllib.request
+from tkinter import filedialog, messagebox, ttk
 
-import geraet_auslesen as ga
+import customtkinter as ctk
 
-VERSION = "1.0.7"
-HOST, PORT = "127.0.0.1", 8766
-DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
-                        "IP-Monitor" if os.environ.get("APPDATA") else ".ip-monitor")
-os.makedirs(DATA_DIR, exist_ok=True)
-CFG = os.path.join(DATA_DIR, "geraete.json")
-LOGF = os.path.join(DATA_DIR, "protokoll.csv")
+import gui_kit as K
+import monitor_core as core
+import sounds
+from gui_kit import C, ANIM, card, button, badge, label, font, PulseDot, Hero, Chart, Spark, IPGrid, mix
 
-LOCK = threading.Lock()
-cfg = {"interval": 10, "fails": 2, "devices": []}   # devices: {ip,name}
-state = {}      # ip -> dict
-log = []        # neueste zuletzt
-STOP = threading.Event()
-SERVER = None
+VERSION = core.VERSION
+DATA_DIR = core.DATA_DIR
+GUIF = os.path.join(DATA_DIR, "oberflaeche.json")
+LOCALTOKEN = os.path.join(DATA_DIR, "lokal.token")
+CTRL_PORT = 8767
+FROZEN = getattr(sys, "frozen", False)
 
 
-def fmt(ts):
-    return time.strftime("%d.%m.%Y %H:%M:%S", time.localtime(ts))
+def res_path(name):
+    return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), name)
 
 
-def load():
-    global log
-    load_hist()
-    load_reg()
-    load_vendors()
+# ---------------------------------------------------------------- Einstellungen der Oberflaeche
+GUI_DEFAULT = {"mode": "lokal", "nas_url": "", "nas_token": "", "nas_insecure": False, "custom_sounds": []}
+
+
+def load_gui():
+    g = dict(GUI_DEFAULT)
     try:
-        with open(CFG, encoding="utf-8") as f:
-            cfg.update(json.load(f))
+        with open(GUIF, encoding="utf-8") as f:
+            g.update(json.load(f))
     except Exception:
         pass
+    return g
+
+
+def save_gui(g):
     try:
-        with open(LOGF, newline="", encoding="utf-8") as f:
-            log = list(csv.reader(f, delimiter=";"))[-3000:]
-    except Exception:
-        log = []
-
-
-def save_cfg():
-    with open(CFG, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=1, ensure_ascii=False)
-
-
-def add_log(ip, name, event, note=""):
-    row = [fmt(time.time()), ip, name, event, note]
-    if TRAY["icon"] is not None and len(NOTIFY) < 20 and note != "Start der Überwachung":
-        wer = (name or "(ohne Namen)") + " (" + ip + ")"
-        if event == "AUS":
-            NOTIFY.append(("Gerät offline", wer))
-        elif event == "EIN" and note.startswith("war aus"):
-            NOTIFY.append(("Gerät wieder online", wer))
-        elif event == "NEU":
-            NOTIFY.append(("Neues Gerät im Netz", wer))
-    log.append(row)
-    del log[:-3000]
-    try:
-        with open(LOGF, "a", newline="", encoding="utf-8") as f:
-            csv.writer(f, delimiter=";").writerow(row)
+        with open(GUIF, "w", encoding="utf-8") as f:
+            json.dump(g, f, indent=1, ensure_ascii=False)
+        os.chmod(GUIF, 0o600)
     except Exception:
         pass
 
 
-def ping_once(ip):
-    if ga.IS_WIN:
-        out = ga.run(["ping", "-n", "1", "-w", "800", ip], 4)
-    else:
-        out = ga.run(["ping", "-c", "1", "-W", "1", ip], 4)
-    if not re.search(r"ttl[=:]\d+", out, re.I):
-        return None
-    m = re.search(r"(?:Zeit|time)([=<])\s*([\d.,]+)\s*ms", out, re.I)
-    return float(m.group(2).replace(",", ".")) if m else 1.0
+# ---------------------------------------------------------------- Verbindung zum Ueberwachungs-Kern (lokal oder NAS)
+class ApiError(Exception):
+    pass
 
 
-def check(ip):
-    ms = ping_once(ip)
-    if ms is not None:
-        return True, ms
-    for p in (80, 443, 22, 445, 135, 8080, 53, 139):   # Geraete die Ping sperren
-        t0 = time.time()
+class ApiAuth(ApiError):
+    pass
+
+
+class Api:
+    def __init__(self, base, token="", insecure=False):
+        self.base, self.token = base.rstrip("/"), token
+        self.ctx = None
+        if base.startswith("https") and insecure:
+            import ssl
+            self.ctx = ssl.create_default_context()
+            self.ctx.check_hostname = False
+            self.ctx.verify_mode = ssl.CERT_NONE
+
+    def req(self, path, body=None, timeout=8, raw=False):
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        r = urllib.request.Request(self.base + path, data=data, method="GET" if body is None else "POST",
+                                   headers={"X-Token": self.token, "Content-Type": "application/json"})
         try:
-            socket.create_connection((ip, p), timeout=0.5).close()
-            return True, round((time.time() - t0) * 1000, 1)
-        except ConnectionRefusedError:
-            return True, round((time.time() - t0) * 1000, 1)
-        except Exception:
-            pass
-    return False, None
+            with urllib.request.urlopen(r, timeout=timeout, context=self.ctx) as resp:
+                b = resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise ApiAuth("Zugangscode falsch")
+            raise ApiError(f"Serverfehler {e.code}")
+        except Exception as e:
+            raise ApiError(str(e))
+        if raw:
+            return b
+        j = json.loads(b or b"{}")
+        if isinstance(j, dict) and j.get("fehler"):
+            raise ApiError(j["fehler"])
+        return j
 
 
-def device_name(d):
-    return d.get("name") or ip_name_cache.get(d["ip"]) or ""
+# ---------------------------------------------------------------- Formate
+def fmt_rate(b):
+    if b is None:
+        return "–"
+    for u in ("B/s", "KB/s", "MB/s", "GB/s"):
+        if b < 1024 or u == "GB/s":
+            return f"{b:.0f} {u}" if u == "B/s" else f"{b:.1f} {u}"
+        b /= 1024
 
 
-ip_name_cache = {}
+def fmt_bytes(b):
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if b < 1024 or u == "TB":
+            return f"{b:.0f} {u}" if u == "B" else f"{b:.1f} {u}"
+        b /= 1024
 
 
-def run_check(d):
-    ip = d["ip"]
-    up, ms = check(ip)
-    now = time.time()
-    with LOCK:
-        rec_check(ip, up, ms)
-        s = state.setdefault(ip, {"status": None, "since": now, "ms": None, "fails": 0,
-                                  "checks": 0, "okc": 0, "last": 0, "hist": []})
-        st = STAT.setdefault(ip, {"on_ts": 0, "off_ts": 0, "on_dur": 0, "off_dur": 0, "tot_on": 0, "tot_off": 0})
-        dt = min(now - s["last"], 3 * cfg["interval"]) if s["last"] else 0
-        s["checks"] += 1
-        s["last"] = now
-        if up:
-            st["on_ts"] = now
-            st["tot_on"] += dt
-        else:
-            st["off_ts"] = now
-            st["tot_off"] += dt
-        s["hist"] = (s["hist"] + [round(ms) if up and ms else 0])[-12:]
-        if up:
-            s["okc"] += 1
-            s["fails"] = 0
-            s["ms"] = ms
-            if s["status"] != "EIN":
-                first = s["status"] is None
-                dur = "" if first else "war aus seit " + dur_txt(now - s["since"])
-                if not first:
-                    st["off_dur"] = now - s["since"]
-                s["status"], s["since"] = "EIN", now
-                add_log(ip, device_name(d), "EIN", "Start der Überwachung" if first else dur)
-        else:
-            s["fails"] += 1
-            s["ms"] = None
-            if s["status"] != "AUS" and (s["fails"] >= cfg["fails"] or s["status"] is None):
-                first = s["status"] is None
-                dur = "" if first else "war ein seit " + dur_txt(now - s["since"])
-                if not first:
-                    st["on_dur"] = now - s["since"]
-                s["status"], s["since"] = "AUS", now
-                add_log(ip, device_name(d), "AUS", "Start der Überwachung" if first else dur)
-    if ip not in ip_name_cache:
-        try:
-            host = (ga.get_hostname(ip) or "").split(".")[0]
-            mac = ga.get_mac(ip) or ""
-            if mac and ga.meaningless_host(host) and mac not in ga._vendor_cache and not int(mac[1], 16) & 2:
-                ga.mac_vendor(mac)
-            ip_name_cache[ip] = best_name(mac, host)
-        except Exception:
-            ip_name_cache[ip] = ""
+def fmt_dur(sec):
+    return core.dur_txt(sec) if sec else "–"
 
 
-def dur_txt(sec):
-    sec = int(sec)
-    d, r = divmod(sec, 86400)
-    h, r = divmod(r, 3600)
-    m, s = divmod(r, 60)
-    if d:
-        return f"{d}d {h}h {m}m"
-    if h:
-        return f"{h}h {m}m {s}s"
-    if m:
-        return f"{m}m {s}s"
-    return f"{s}s"
+def fmt_ts(ts):
+    return time.strftime("%d.%m. %H:%M", time.localtime(ts)) if ts else "–"
 
 
-def monitor_loop():
-    ex = cf.ThreadPoolExecutor(40)
-    last_save = time.time()
-    while not STOP.is_set():
-        t0 = time.time()
-        with LOCK:
-            devs = list(cfg["devices"])
-        list(ex.map(run_check, devs))
-        if time.time() - last_save > 120:
-            save_hist()
-            last_save = time.time()
-        STOP.wait(max(1, cfg["interval"] - (time.time() - t0)))
-    save_hist()
+def ago(ts):
+    s = max(0, time.time() - ts)
+    return "gerade eben" if s < 60 else f"vor {int(s // 60)} Min" if s < 3600 else f"vor {int(s // 3600)} Std" if s < 172800 else f"vor {int(s // 86400)} Tagen"
 
 
-def snapshot():
-    now = time.time()
-    with LOCK:
-        devs = []
-        for d in cfg["devices"]:
-            s = state.get(d["ip"], {})
-            devs.append({
-                "ip": d["ip"], "name": d.get("name", ""), "auto": ip_name_cache.get(d["ip"], ""),
-                "status": s.get("status"), "dauer": dur_txt(now - s["since"]) if s.get("since") and s.get("status") else "",
-                "ms": s.get("ms"),
-                "verf": round(100 * s["okc"] / s["checks"], 1) if s.get("checks") else None,
-                "hist": s.get("hist", []),
-                "since": s.get("since"), "stat": STAT.get(d["ip"], {}),
-            })
-        return {"devices": devs, "log": log[-300:][::-1], "interval": cfg["interval"],
-                "fails": cfg["fails"], "pfad": DATA_DIR}
+def dev_name(d):
+    return d.get("name") or d.get("auto") or d["ip"]
 
 
-def expand_ips(text):
-    """Mehrere IPs: getrennt durch Komma/Leerzeichen/Zeilen, Bereiche 192.168.1.10-20,
-    oder Netze 192.168.1.0/28."""
-    out = []
-    for tok in re.split(r"[\s,;]+", text.strip()):
-        if not tok:
-            continue
-        m = re.fullmatch(r"(\d+\.\d+\.\d+\.)(\d+)-(\d+)", tok)
-        if m:
-            a, b = int(m.group(2)), int(m.group(3))
-            out += [m.group(1) + str(i) for i in range(a, b + 1)]
-        elif "/" in tok:
-            out += [str(h) for h in ipaddress.ip_network(tok, strict=False).hosts()]
-        else:
-            out.append(tok)
-    ips = [str(ipaddress.ip_address(x)) for x in out]
-    if len(ips) > 1024:
-        raise ValueError("Zu viele Adressen (max. 1024)")
-    return list(dict.fromkeys(ips))
+PRIO_COL = {"hoch": (C["bad"], C["badbg"]), "normal": (C["blue2"], C["sky"]), "niedrig": (C["mu"], "#EEF2F8"), "aus": ("#8896AE", "#F1F3F7")}
+PRIO_TXT = {"hoch": "Hoch", "normal": "Normal", "niedrig": "Niedrig", "aus": "Aus"}
 
 
-def add_device(text, name=""):
-    ips = expand_ips(text)
-    with LOCK:
-        have = {d["ip"] for d in cfg["devices"]}
-        for ip in ips:
-            if ip not in have:
-                cfg["devices"].append({"ip": ip, "name": name.strip()[:60] if len(ips) == 1 else ""})
-        save_cfg()
+class Seg(ctk.CTkSegmentedButton):
+    """Auswahlschalter: gewaehlter Eintrag blau mit weisser Schrift, die anderen hell."""
 
+    def __init__(self, master, values, command=None, **kw):
+        self._user_cmd = command
+        super().__init__(master, values=values, command=self._cb, **kw)
 
-# ---------------------------------------------------------------- IP-Bereich scannen (.1 - .254)
-def quick_ping(ip):
-    if ga.IS_WIN:
-        out = ga.run(["ping", "-n", "1", "-w", "600", ip], 4)
-    else:
-        out = ga.run(["ping", "-c", "1", "-W", "1", ip], 4)
-    if not re.search(r"ttl[=:]\d+", out, re.I):
-        return None
-    t = re.search(r"(?:Zeit|time)([=<])\s*([\d.,]+)\s*ms", out, re.I)
-    return float(t.group(2).replace(",", ".")) if t else 1.0
-
-
-def arp_table():
-    """IP -> MAC aus dem ARP-Cache (Geraete antworten auf ARP auch wenn Ping gesperrt ist)."""
-    out = ga.run(["arp", "-a"], 6) if ga.IS_WIN else ga.run(["ip", "neigh"], 4)
-    res = {}
-    for line in out.splitlines():
-        if re.search(r"statisch|static|incomplete|failed", line, re.I):
-            continue
-        m = re.search(r"(\d+\.\d+\.\d+\.\d+).*?((?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})", line, re.I)
-        if m:
-            mac = m.group(2).lower().replace("-", ":")
-            if mac != "ff:ff:ff:ff:ff:ff" and not mac.startswith("01:00:5e"):
-                res[m.group(1)] = mac
-    return res
-
-
-VENDORF = os.path.join(DATA_DIR, "hersteller.json")
-VQ = {"busy": False}
-
-
-def load_vendors():
-    try:
-        with open(VENDORF, encoding="utf-8") as f:
-            for k, v in json.load(f).items():
-                if v:
-                    ga._vendor_cache[k] = v
-    except Exception:
-        pass
-
-
-def best_name(mac, host):
-    ven = ga._vendor_cache.get(mac, "") if mac else ""
-    n = ga.friendly_name(host, ven)
-    return n or host or ""
-
-
-def vendor_worker(macs):
-    """Hersteller im Hintergrund nachschlagen (Online-Dienst erlaubt ca. 1 Anfrage/Sekunde) und Namen verbessern."""
-    if VQ["busy"]:
-        return
-    VQ["busy"] = True
-    try:
-        neu = False
-        for mac in macs:
-            if STOP.is_set():
-                break
-            if mac in ga._vendor_cache or int(mac[1], 16) & 2:       # bekannt oder zufaellige (private) MAC
-                continue
-            if ga.mac_vendor(mac):
-                neu = True
-            STOP.wait(1.2)
-        if neu:
+    def _recolor(self):
+        cur = self.get()
+        for v, b in self._buttons_dict.items():
             try:
-                with open(VENDORF, "w", encoding="utf-8") as f:
-                    json.dump(ga._vendor_cache, f, ensure_ascii=False)
+                b.configure(text_color="white" if v == cur else C["ink"])
             except Exception:
                 pass
-            with LOCK:
-                for e in REG["devs"].values():
-                    if e.get("mac") and ga.meaningless_host(e.get("name", "")):
-                        n = best_name(e["mac"], "")
-                        if n and not ga.meaningless_host(n):
-                            e["name"] = n
-                save_reg()
-    finally:
-        VQ["busy"] = False
+
+    def _cb(self, v):
+        self._recolor()
+        if self._user_cmd:
+            self._user_cmd(v)
+
+    def set(self, v, *a, **k):
+        super().set(v, *a, **k)
+        self._recolor()
 
 
-def quick_name(ip):
-    try:
-        return socket.gethostbyaddr(ip)[0].split(".")[0]
-    except Exception:
-        return ""
+# ---------------------------------------------------------------- Listen ohne Flackern aktualisieren
+class RowList:
+    def __init__(self, parent, factory, empty_text="", pady=3):
+        self.parent, self.factory, self.pady = parent, factory, pady
+        self.rows, self.order = {}, []
+        self.empty = label(parent, empty_text, 13, color=C["mu"], anchor="w", justify="left")
+
+    def sync(self, items, key):
+        keys = [key(i) for i in items]
+        for k in list(self.rows):
+            if k not in keys:
+                self.rows.pop(k).destroy()
+                self.order = []
+        for it in items:
+            k = key(it)
+            if k not in self.rows:
+                self.rows[k] = self.factory(self.parent, it)
+                self.order = []
+            self.rows[k].update(it)
+        if keys != self.order:
+            for r in self.rows.values():
+                r.pack_forget()
+            for k in keys:
+                self.rows[k].pack(fill="x", pady=self.pady)
+            self.order = keys
+        if keys:
+            self.empty.pack_forget()
+        elif not self.empty.winfo_ismapped():
+            self.empty.pack(fill="x", pady=8)
 
 
-def my_ip():
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("192.0.2.1", 9))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        return ""
+class Toast(ctk.CTkLabel):
+    def __init__(self, root):
+        super().__init__(root, text="", fg_color=C["ink"], text_color="white", corner_radius=14, font=font(13, "bold"), height=40)
+        self.job = None
+
+    def show(self, text, bad=False):
+        self.configure(text="   " + text + "   ", fg_color=C["bad"] if bad else C["ink"])
+        self.place(relx=0.5, rely=1.0, y=-34, anchor="s")
+        self.lift()
+        if self.job:
+            self.after_cancel(self.job)
+        self.job = self.after(2600, self.place_forget)
 
 
-def _scan_range(prefix):
-    if not re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})", prefix) or any(int(x) > 255 for x in prefix.split(".")):
-        raise ValueError("Bereich wie 192.168.178 angeben")
-    t0 = time.time()
-    ips = [f"{prefix}.{i}" for i in range(1, 255)]
-    with cf.ThreadPoolExecutor(64) as ex:
-        pings = dict(zip(ips, ex.map(quick_ping, ips)))
-    arp = arp_table()
-    me = my_ip()
-    occ = [ip for ip in ips if pings[ip] is not None or ip in arp or ip == me]
-    names = {}
-    ex2 = cf.ThreadPoolExecutor(32)
-    futs = {ex2.submit(quick_name, ip): ip for ip in occ}
-    done, _ = cf.wait(futs, timeout=4)
-    for f in done:
-        names[futs[f]] = f.result()
-    ex2.shutdown(wait=False, cancel_futures=True)
-    with LOCK:
-        have = {d["ip"] for d in cfg["devices"]}
-    hosts = []
-    for ip in ips:
-        b = ip in occ
-        hosts.append({"ip": ip, "n": int(ip.rsplit(".", 1)[1]), "belegt": b, "ping": pings[ip] is not None, "ms": pings[ip],
-                      "mac": arp.get(ip, ""), "name": ("Dieser PC" if ip == me else best_name(arp.get(ip, ""), names.get(ip, ""))) if b else "",
-                      "ueberwacht": ip in have})
-    threading.Thread(target=vendor_worker, args=([h["mac"] for h in hosts if h["belegt"] and h["mac"]],), daemon=True).start()
-    return {"prefix": prefix, "hosts": hosts, "belegt": len(occ), "dauer": round(time.time() - t0, 1), "zeit": fmt(time.time())}
+# ---------------------------------------------------------------- Seiten-Grundgeruest
+class Page(ctk.CTkFrame):
+    title, subtitle = "", ""
 
+    def __init__(self, master, app):
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0,
+                                             scrollbar_button_color=C["sky2"], scrollbar_button_hover_color=C["blue"])
+        self.scroll.pack(fill="both", expand=True, padx=(0, 6))
+        self.body = self.scroll
+        h = ctk.CTkFrame(self.body, fg_color="transparent")
+        h.pack(fill="x", pady=(6, 14), padx=4)
+        label(h, self.title, 28, "bold", anchor="w").pack(anchor="w")
+        self.sublbl = label(h, self.subtitle, 13, color=C["mu"], anchor="w")
+        self.sublbl.pack(anchor="w")
+        self.build()
 
-def scan_range(prefix, register=False):
-    with SCAN_LOCK:
-        res = _scan_range(prefix)
-    if register:
-        reg_update(res["hosts"])
-    return res
-
-
-# ---------------------------------------------------------------- Neue Geraete (erkannte Geraete im Netz)
-KNOWN = os.path.join(DATA_DIR, "bekannt.json")
-REG = {"baseline": False, "t0": 0, "devs": {}}   # devs: key(MAC oder IP) -> {key,ip,mac,name,first,last,neu}
-NOTIFY = []                                      # Meldungen fuer das Symbol neben der Uhr
-SCAN_LOCK = threading.Lock()
-TRAY = {"icon": None, "mini": None}
-
-
-def load_reg():
-    try:
-        with open(KNOWN, encoding="utf-8") as f:
-            REG.update(json.load(f))
-    except Exception:
+    def build(self):
         pass
 
-
-def save_reg():
-    try:
-        with open(KNOWN, "w", encoding="utf-8") as f:
-            json.dump(REG, f, indent=1, ensure_ascii=False)
-    except Exception:
+    def refresh(self):
         pass
 
+    def section(self, title, hint=None, **kw):
+        c = card(self.body, **kw)
+        c.pack(fill="x", pady=7, padx=4)
+        top = ctk.CTkFrame(c, fg_color="transparent")
+        top.pack(fill="x", padx=20, pady=(16, 6))
+        label(top, title, 16, "bold", anchor="w").pack(side="left")
+        if hint:
+            label(c, hint, 12, color=C["mu"], anchor="w", justify="left", wraplength=800).pack(fill="x", padx=20, pady=(0, 6))
+        inner = ctk.CTkFrame(c, fg_color="transparent")
+        inner.pack(fill="x", padx=20, pady=(2, 16))
+        c.top, c.inner = top, inner
+        return c
 
-def default_prefix():
-    return ".".join(find_gateway().split(".")[:3])
+
+class Tile(ctk.CTkFrame):
+    def __init__(self, master, title, color):
+        super().__init__(master, fg_color="white", corner_radius=18, border_width=1, border_color=C["line"])
+        self.color = color
+        label(self, title.upper(), 11, "bold", C["mu"], anchor="w").pack(fill="x", padx=18, pady=(14, 0))
+        self.val = label(self, "–", 32, "bold", color, anchor="w")
+        self.val.pack(fill="x", padx=18)
+        self.sub = label(self, "", 12, color=C["mu"], anchor="w")
+        self.sub.pack(fill="x", padx=18, pady=(0, 14))
+        self.cur = None
+
+    def set(self, v, sub=""):
+        if (v, sub) != self.cur:
+            self.cur = (v, sub)
+            self.val.configure(text=str(v))
+            self.sub.configure(text=sub)
 
 
-def reg_update(hosts):
-    """Der erste Scan ist die Basis (alles bekannt). Was danach neu auftaucht, wird als NEU gemeldet."""
-    now = time.time()
-    neue = []
-    with LOCK:
-        erst = not REG["baseline"]
-        devs = REG["devs"]
-        for h in hosts:
-            if not h["belegt"]:
+class DevRow(ctk.CTkFrame):
+    def __init__(self, master, d, app, manage=False):
+        super().__init__(master, fg_color="white", corner_radius=14, border_width=1, border_color=C["line"])
+        self.app, self.ip, self.c = app, d["ip"], {}
+        self.grid_columnconfigure(1, weight=1)
+        self.dot = PulseDot(self, "white")
+        self.dot.grid(row=0, column=0, rowspan=2, padx=(16, 8), pady=10)
+        self.name = label(self, "", 14, "bold", anchor="w")
+        self.name.grid(row=0, column=1, sticky="sw", pady=(9, 0))
+        self.sub = label(self, "", 11, color=C["mu"], anchor="w")
+        self.sub.grid(row=1, column=1, sticky="nw", pady=(0, 9))
+        self.prio = badge(self, "", C["blue2"], C["sky"])
+        self.prio.grid(row=0, column=2, rowspan=2, padx=8)
+        self.stat = label(self, "", 13, "bold", anchor="e", width=150)
+        self.stat.grid(row=0, column=3, rowspan=2, padx=8)
+        col = 4
+        self.btns = []
+        b = button(self, "Info", lambda: app.show_info(self.ip), "soft", width=64, height=32)
+        b.grid(row=0, column=col, rowspan=2, padx=(4, 4))
+        if manage:
+            button(self, "Umbenennen", self.rename, "ghost", width=100, height=32).grid(row=0, column=col + 1, rowspan=2, padx=4)
+            button(self, "Entfernen", self.remove, "danger", width=84, height=32).grid(row=0, column=col + 2, rowspan=2, padx=(4, 14))
+        else:
+            ctk.CTkFrame(self, width=10, height=1, fg_color="transparent").grid(row=0, column=col + 1)
+        for w in (self, self.name, self.sub, self.stat):
+            w.bind("<Button-1>", lambda e: app.show_info(self.ip))
+
+    def _set(self, key, widget, **kw):
+        if self.c.get(key) != kw:
+            self.c[key] = kw
+            widget.configure(**kw)
+
+    def update(self, d):
+        st = d.get("status")
+        self.dot.set(st)
+        self._set("n", self.name, text=dev_name(d))
+        mac = f"  ·  {d['verf']} % erreichbar" if d.get("verf") is not None else ""
+        self._set("s", self.sub, text=d["ip"] + mac)
+        fg, bg = PRIO_COL.get(d.get("prio", "normal"))
+        self._set("p", self.prio, text=PRIO_TXT.get(d.get("prio", "normal"), "Normal"), text_color=fg, fg_color=bg)
+        if st == "EIN":
+            t = f"EIN  {d.get('dauer', '')}" + (f" · {d['ms']:.0f} ms" if d.get("ms") else "")
+            self._set("t", self.stat, text=t, text_color=C["ok"])
+        elif st == "AUS":
+            self._set("t", self.stat, text=f"AUS  {fmt_dur(time.time() - d['since']) if d.get('since') else ''}", text_color=C["bad"])
+        else:
+            self._set("t", self.stat, text="prüfe …", text_color=C["mu"])
+
+    def rename(self):
+        dlg = ctk.CTkInputDialog(text=f"Neuer Name für {self.ip}:", title="Umbenennen")
+        v = dlg.get_input()
+        if v is not None:
+            self.app.post("/api/rename", {"ip": self.ip, "name": v.strip()}, ok="Name gespeichert")
+
+    def remove(self):
+        if messagebox.askyesno("Entfernen", f"{self.ip} nicht mehr überwachen?"):
+            self.app.post("/api/remove", {"ip": self.ip}, ok="Gerät entfernt")
+
+
+class LastRow(ctk.CTkFrame):
+    def __init__(self, master, d):
+        super().__init__(master, fg_color="transparent")
+        self.grid_columnconfigure(1, weight=1)
+        self.dot = PulseDot(self, "white", 18)
+        self.dot.grid(row=0, column=0, rowspan=2, padx=(0, 8))
+        self.n = label(self, "", 13, "bold", anchor="w")
+        self.n.grid(row=0, column=1, sticky="w")
+        self.a = label(self, "", 11, color=C["mu"], anchor="w")
+        self.a.grid(row=1, column=1, sticky="w")
+        self.cur = None
+
+    def update(self, d):
+        st = d.get("stat") or {}
+        self.dot.set(d.get("status"))
+        up, dn = d.get("status") == "EIN", d.get("status") == "AUS"
+        on = "jetzt online" if up else (f"online {fmt_ts(st['on_ts'])} ({ago(st['on_ts'])})" if st.get("on_ts") else "noch nie online gesehen")
+        off = "jetzt offline" if dn else (f"offline {fmt_ts(st['off_ts'])} ({ago(st['off_ts'])})" if st.get("off_ts") else "noch nie offline")
+        dur_on = f" · Phase {fmt_dur(st.get('on_dur'))}" if st.get("on_dur") else ""
+        dur_off = f" · Phase {fmt_dur(st.get('off_dur'))}" if st.get("off_dur") else ""
+        t = (dev_name(d), f"{on}{dur_on}   |   {off}{dur_off}")
+        if t != self.cur:
+            self.cur = t
+            self.n.configure(text=t[0])
+            self.a.configure(text=t[1])
+
+
+# ---------------------------------------------------------------- Seite: Uebersicht
+class DashboardPage(Page):
+    title, subtitle = "Übersicht", "Alles auf einen Blick"
+
+    def build(self):
+        self.banner = ctk.CTkFrame(self.body, fg_color=C["warnbg"], corner_radius=14, border_width=1, border_color="#F5D48A")
+        self.banner_lbl = label(self.banner, "", 13, "bold", "#8A5A00", anchor="w")
+        self.banner_lbl.pack(side="left", padx=16, pady=12)
+        button(self.banner, "Alarm bestätigen", self.app.ack_alarms, "primary", width=150, height=32).pack(side="right", padx=12)
+        self.hero = Hero(self.body, 200)
+        self.hero.pack(fill="x", padx=4, pady=(0, 10))
+        bar = ctk.CTkFrame(self.body, fg_color="transparent")
+        bar.pack(fill="x", padx=4, pady=(0, 6))
+        button(bar, "Netz scannen", lambda: self.app.go_scan(), "primary", width=150).pack(side="left", padx=(0, 8))
+        button(bar, "Gerät hinzufügen", lambda: self.app.show("devices"), "soft", width=160).pack(side="left", padx=4)
+        button(bar, "Mini-Fenster", self.app.open_mini, "ghost", width=130).pack(side="left", padx=4)
+        g = ctk.CTkFrame(self.body, fg_color="transparent")
+        g.pack(fill="x", padx=0, pady=4)
+        self.tiles = {}
+        for i, (k, t, col) in enumerate((("on", "Online", C["ok"]), ("off", "Offline", C["bad"]), ("neu", "Neue Geräte", C["blue"]), ("verf", "Erreichbarkeit", C["blue2"]))):
+            g.grid_columnconfigure(i, weight=1, uniform="t")
+            tl = Tile(g, t, col)
+            tl.grid(row=0, column=i, sticky="nsew", padx=4)
+            self.tiles[k] = tl
+        row = ctk.CTkFrame(self.body, fg_color="transparent")
+        row.pack(fill="x", pady=4)
+        row.grid_columnconfigure((0, 1), weight=1, uniform="r")
+        tc = card(row)
+        tc.grid(row=0, column=0, sticky="nsew", padx=4)
+        top = ctk.CTkFrame(tc, fg_color="transparent")
+        top.pack(fill="x", padx=20, pady=(16, 4))
+        label(top, "Datenverkehr", 16, "bold").pack(side="left")
+        self.tsrc = Seg(top, values=["Dieser PC", "Router"], command=lambda v: self.refresh(), width=170, height=28,
+                                           selected_color=C["blue"], unselected_color=C["sky"], selected_hover_color=C["blue2"],
+                                           unselected_hover_color=C["sky2"], text_color=C["ink"], font=font(12, "bold"))
+        self.tsrc.set("Dieser PC")
+        self.tsrc.pack(side="right")
+        self.tr = {}
+        for k, t, col in (("rx", "↓ Download", C["blue"]), ("tx", "↑ Upload", "#7C5CFF")):
+            f = ctk.CTkFrame(tc, fg_color="transparent")
+            f.pack(fill="x", padx=20, pady=4)
+            label(f, t, 12, "bold", C["mu"], anchor="w").pack(fill="x")
+            v = label(f, "–", 24, "bold", col, anchor="w")
+            v.pack(fill="x")
+            sp = Spark(f, 44, col)
+            sp.pack(fill="x", pady=(2, 0))
+            s = label(f, "", 11, color=C["mu"], anchor="w")
+            s.pack(fill="x")
+            self.tr[k] = (v, sp, s)
+        self.tnote = label(tc, "", 11, color=C["mu"], anchor="w")
+        self.tnote.pack(fill="x", padx=20, pady=(2, 14))
+        lc = card(row)
+        lc.grid(row=0, column=1, sticky="nsew", padx=4)
+        label(lc, "Zuletzt online / offline", 16, "bold", anchor="w").pack(fill="x", padx=20, pady=(16, 6))
+        self.lastbox = ctk.CTkFrame(lc, fg_color="transparent")
+        self.lastbox.pack(fill="both", expand=True, padx=20, pady=(0, 14))
+        self.lastlist = RowList(self.lastbox, lambda p, d: LastRow(p, d), "Noch keine Geräte überwacht.", 7)
+        dc = card(self.body)
+        dc.pack(fill="x", pady=7, padx=4)
+        label(dc, "Überwachte Geräte", 16, "bold", anchor="w").pack(fill="x", padx=20, pady=(16, 8))
+        self.devbox = ctk.CTkFrame(dc, fg_color="transparent")
+        self.devbox.pack(fill="x", padx=14, pady=(0, 14))
+        self.devlist = RowList(self.devbox, lambda p, d: DevRow(p, d, self.app), "Noch keine Geräte. Unter „Geräte“ eintragen oder das Netz scannen und auswählen.")
+
+    def refresh(self):
+        D = self.app.D
+        st = D.get("state")
+        if not st:
+            return
+        devs = st["devices"]
+        up = sum(1 for d in devs if d["status"] == "EIN")
+        dn = sum(1 for d in devs if d["status"] == "AUS")
+        neu = sum(1 for x in D.get("neu", []) if x["neu"])
+        verf = [d["verf"] for d in devs if d.get("verf") is not None]
+        self.tiles["on"].set(up, "Geräte erreichbar")
+        self.tiles["off"].set(dn, "ohne Antwort" if dn else "alles in Ordnung")
+        self.tiles["neu"].set(neu, "warten auf Bestätigung" if neu else "keine neuen")
+        self.tiles["verf"].set(f"{sum(verf) / len(verf):.1f} %" if verf else "–", "seit Programmstart")
+        where = "diesem PC" if self.app.gui["mode"] == "lokal" else "dem NAS"
+        if devs:
+            self.hero.set("{n} von %d online" % len(devs), f"Prüfung alle {st['interval']} s von {where} aus · {dn} offline · {neu} neue Geräte", [(dev_name(d), d["status"]) for d in devs], up)
+        else:
+            self.hero.set("Noch keine Geräte", f"Prüfung läuft auf {where}. Scanne das Netz oder trage eine IP ein.", [], 0)
+        al = len(self.app.alarms)
+        if al:
+            self.banner_lbl.configure(text=f"⚠  {al} Gerät{'e' if al > 1 else ''} mit hoher Priorität offline – der Alarmton wiederholt sich")
+            if not self.banner.winfo_ismapped():
+                self.banner.pack(fill="x", padx=4, pady=(0, 10), before=self.hero)
+        else:
+            self.banner.pack_forget()
+        T = D.get("traffic") or {}
+        key = "pc" if self.tsrc.get() == "Dieser PC" else "router"
+        t = T.get(key) or {}
+        for k in ("rx", "tx"):
+            vals = t.get(k) or []
+            v, sp, s = self.tr[k]
+            v.configure(text=fmt_rate(vals[-1]) if vals else "–")
+            sp.set(vals)
+            s.configure(text=f"insgesamt {fmt_bytes(t.get('sum_' + k, 0))} seit Start")
+        if key == "router":
+            self.tnote.configure(text=("Router " + (T["router"].get("ip") or "?") + (" – Zähler wird gelesen" if t.get("ok") else " – keine Zähler (UPnP am Router einschalten, siehe Einstellungen)")))
+        else:
+            self.tnote.configure(text="Datenverkehr der Netzwerkkarte des Geräts, auf dem die Überwachung läuft")
+        order = {"AUS": 0, "EIN": 1}
+        self.lastlist.sync(sorted(devs, key=lambda d: (order.get(d["status"], 2), dev_name(d).lower()))[:6], lambda d: d["ip"])
+        self.devlist.sync(sorted(devs, key=lambda d: (order.get(d["status"], 2), dev_name(d).lower())), lambda d: d["ip"])
+
+
+# ---------------------------------------------------------------- Seite: Geraete (Auswahl + Scan auf Knopfdruck)
+class DevicesPage(Page):
+    title, subtitle = "Geräte", "Nur die gewählten Geräte werden überwacht – die Adressliste erscheint erst nach einem Scan"
+
+    def build(self):
+        self.scan, self.sel, self.filter = None, set(), "Belegt"
+        c = self.section("Gerät eintragen", "Eine IP, mehrere (durch Komma getrennt), ein Bereich wie 192.168.178.10-30 oder ein Netz wie 192.168.178.0/28.")
+        r = c.inner
+        r.grid_columnconfigure(0, weight=1)
+        self.entry = ctk.CTkEntry(r, placeholder_text="z. B. 192.168.178.20", height=42, corner_radius=12, border_color=C["line"], fg_color="#FAFCFF", font=font(14))
+        self.entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.entry.bind("<Return>", lambda e: self.add())
+        button(r, "Hinzufügen", self.add, "primary", width=130, height=42).grid(row=0, column=1)
+        c = self.section("Netz durchsuchen", "Sucht alle Adressen von .1 bis .254. Danach siehst du nur die belegten Adressen und wählst aus, was überwacht werden soll.")
+        r = c.inner
+        r.grid_columnconfigure(0, weight=1)
+        self.prefix = ctk.CTkEntry(r, placeholder_text="Netz, z. B. 192.168.178  (leer = automatisch das Netz des Routers)", height=42, corner_radius=12,
+                                   border_color=C["line"], fg_color="#FAFCFF", font=font(13))
+        self.prefix.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.prefix.bind("<Return>", lambda e: self.start_scan())
+        self.scan_btn = button(r, "Netz scannen", self.start_scan, "primary", width=150, height=42)
+        self.scan_btn.grid(row=0, column=1)
+        self.prog = ctk.CTkProgressBar(r, mode="indeterminate", height=6, progress_color=C["blue"], fg_color=C["sky"])
+        self.prog_lbl = label(r, "", 12, color=C["mu"], anchor="w")
+        self.res = card(self.body)
+        top = ctk.CTkFrame(self.res, fg_color="transparent")
+        top.pack(fill="x", padx=20, pady=(16, 6))
+        self.res_title = label(top, "Scan-Ergebnis", 16, "bold")
+        self.res_title.pack(side="left")
+        button(top, "Ergebnis ausblenden", self.hide_scan, "ghost", width=160, height=32).pack(side="right")
+        self.flt = Seg(top, values=["Belegt", "Alle", "Frei"], command=self.set_filter, width=220, height=30, selected_color=C["blue"],
+                                          unselected_color=C["sky"], selected_hover_color=C["blue2"], unselected_hover_color=C["sky2"], text_color=C["ink"], font=font(12, "bold"))
+        self.flt.set("Belegt")
+        self.flt.pack(side="right", padx=12)
+        act = ctk.CTkFrame(self.res, fg_color="transparent")
+        act.pack(fill="x", padx=20, pady=(2, 8))
+        button(act, "Alle belegten wählen", self.sel_all, "soft", width=170, height=34).pack(side="left", padx=(0, 8))
+        button(act, "Auswahl leeren", self.sel_clear, "ghost", width=140, height=34).pack(side="left")
+        self.go = button(act, "Auswahl überwachen", self.watch, "primary", width=200, height=38)
+        self.go.pack(side="right")
+        self.ipgrid = IPGrid(self.res, self.toggle)
+        self.ipgrid.pack(fill="x", padx=20, pady=(4, 6))
+        label(self.res, ".0 (Netzadresse) und .255 (Rundruf) sind reserviert. „Belegt“ = antwortet auf Ping oder steht in der ARP-Tabelle, auch wenn Ping gesperrt ist.",
+              11, color=C["mu"], anchor="w", wraplength=820, justify="left").pack(fill="x", padx=20, pady=(0, 14))
+        c = self.section("Überwachte Geräte")
+        self.mon_card = c
+        self.mon_title = c.top.winfo_children()[0]
+        self.monlist = RowList(c.inner, lambda p, d: DevRow(p, d, self.app, manage=True), "Noch keine Geräte ausgewählt.")
+
+    def add(self):
+        t = self.entry.get().strip()
+        if t:
+            self.app.post("/api/add", {"ip": t}, ok="Eingetragen", after=lambda: self.entry.delete(0, "end"))
+
+    def start_scan(self):
+        self.scan_btn.configure(state="disabled", text="Scan läuft …")
+        self.prog.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 2))
+        self.prog_lbl.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.prog_lbl.configure(text="Alle 254 Adressen werden angefragt, das dauert etwa 5 bis 15 Sekunden …")
+        self.prog.start()
+        pre = self.prefix.get().strip()
+        self.app.bg(lambda: self.app.api.req("/api/range?prefix=" + urllib.request.quote(pre), timeout=180), self.got_scan)
+
+    def got_scan(self, r):
+        self.prog.stop()
+        self.prog.grid_forget()
+        self.prog_lbl.grid_forget()
+        self.scan_btn.configure(state="normal", text="Netz scannen")
+        if isinstance(r, Exception):
+            self.app.toast(f"Scan fehlgeschlagen: {r}", True)
+            return
+        self.scan, self.sel = r, set()
+        self.flt.set("Belegt")
+        self.filter = "Belegt"
+        if not self.res.winfo_ismapped():
+            self.res.pack(fill="x", pady=7, padx=4, before=self.mon_card)
+        self.render_scan()
+
+    def hide_scan(self):
+        self.scan = None
+        self.res.pack_forget()
+
+    def set_filter(self, v):
+        self.filter = v
+        self.render_scan()
+
+    def render_scan(self):
+        if not self.scan:
+            return
+        mon = {d["ip"] for d in (self.app.D.get("state") or {}).get("devices", [])}
+        cells = []
+        for h in self.scan["hosts"]:
+            if self.filter == "Belegt" and not h["belegt"]:
                 continue
-            key = h["mac"] or h["ip"]
-            if h["mac"] and key not in devs and h["ip"] in devs and not devs[h["ip"]].get("mac"):
-                e = devs.pop(h["ip"])            # Geraet hatte beim ersten Mal noch keine MAC
-                e["key"], e["mac"] = key, h["mac"]
-                devs[key] = e
-            e = devs.get(key)
-            if e is None:
-                e = {"key": key, "ip": h["ip"], "mac": h["mac"], "name": h["name"], "first": now, "last": now,
-                     "neu": not erst}
-                devs[key] = e
-                if not erst:
-                    neue.append(dict(e))
+            if self.filter == "Frei" and h["belegt"]:
+                continue
+            cells.append({**h, "ueberwacht": h["ip"] in mon})
+        self.ipgrid.set(cells, self.sel)
+        n = len(self.sel)
+        self.go.configure(text=f"Auswahl überwachen ({n})" if n else "Auswahl überwachen", state="normal" if n else "disabled")
+        self.res_title.configure(text=f"Scan-Ergebnis  ·  {self.scan['prefix']}.x  ·  {self.scan['belegt']} von 254 belegt  ·  {self.scan['zeit'][11:]}")
+
+    def toggle(self, ip):
+        self.sel.symmetric_difference_update({ip})
+        self.render_scan()
+
+    def sel_all(self):
+        if self.scan:
+            mon = {d["ip"] for d in self.app.D["state"]["devices"]}
+            self.sel |= {h["ip"] for h in self.scan["hosts"] if h["belegt"] and h["ip"] not in mon}
+            self.render_scan()
+
+    def sel_clear(self):
+        self.sel = set()
+        self.render_scan()
+
+    def watch(self):
+        items = []
+        for ip in sorted(self.sel, key=lambda x: int(x.rsplit(".", 1)[1])):
+            h = next((x for x in self.scan["hosts"] if x["ip"] == ip), {})
+            items.append({"ip": ip, "name": h.get("name", "")})
+        n = len(items)
+        self.sel = set()
+        self.app.post("/api/add", {"items": items}, ok=f"{n} Gerät{'e werden' if n != 1 else ' wird'} überwacht", after=self.render_scan)
+
+    def refresh(self):
+        st = self.app.D.get("state")
+        if not st:
+            return
+        self.mon_title.configure(text=f"Überwachte Geräte ({len(st['devices'])})")
+        self.monlist.sync(st["devices"], lambda d: d["ip"])
+        if self.scan:
+            self.render_scan()
+
+
+def seg(master, values, command, width=260, **kw):
+    b = Seg(master, values, command, width=width, height=32, selected_color=C["blue"], unselected_color=C["sky"],
+            selected_hover_color=C["blue2"], unselected_hover_color=C["sky2"], text_color=C["ink"], font=font(12, "bold"),
+            corner_radius=10, border_width=3, **kw)
+    b.set(values[0])
+    return b
+
+
+def optmenu(master, values, command=None, width=200):
+    return ctk.CTkOptionMenu(master, values=values, command=command, width=width, height=32, corner_radius=10, fg_color=C["sky"], button_color=C["blue"],
+                             button_hover_color=C["blue2"], text_color=C["ink"], font=font(12), dropdown_font=font(12),
+                             dropdown_fg_color="white", dropdown_hover_color=C["sky"], dropdown_text_color=C["ink"])
+
+
+def entry(master, placeholder="", width=200, **kw):
+    return ctk.CTkEntry(master, placeholder_text=placeholder, width=width, height=38, corner_radius=10, border_color=C["line"], fg_color="#FAFCFF", font=font(13), **kw)
+
+
+# ---------------------------------------------------------------- Seite: Verlauf
+class HistoryPage(Page):
+    title, subtitle = "Verlauf", "Erreichbarkeit, Antwortzeit und Datenverkehr über die Zeit"
+    RNG = {"Minuten": "m", "Stunden": "h", "Tag": "d", "Woche": "w"}
+
+    def build(self):
+        self.busy, self.last, self.devmap, self.key = False, 0, {"Alle Geräte": "all"}, None
+        bar = ctk.CTkFrame(self.body, fg_color="transparent")
+        bar.pack(fill="x", padx=4, pady=(0, 8))
+        self.dev = optmenu(bar, ["Alle Geräte"], lambda v: self.load(True), 230)
+        self.dev.pack(side="left", padx=(0, 10))
+        self.rng = seg(bar, list(self.RNG), lambda v: self.load(True), 330)
+        self.rng.pack(side="left", padx=4)
+        self.src = seg(bar, ["Dieser PC", "Router"], lambda v: self.load(True), 190)
+        self.src.pack(side="right")
+        label(bar, "Datenverkehr von:", 12, color=C["mu"]).pack(side="right", padx=8)
+        g = ctk.CTkFrame(self.body, fg_color="transparent")
+        g.pack(fill="x")
+        g.grid_columnconfigure((0, 1), weight=1, uniform="c")
+        self.ch = {}
+        for i, (k, t, kind, col, fmt, ymax) in enumerate((
+                ("avail", "Erreichbarkeit", "bar", C["ok"], lambda v: f"{v:.0f} %", 100),
+                ("ms", "Antwortzeit", "line", C["blue"], lambda v: f"{round(v, 1):g} ms", None),
+                ("rx", "Download", "bar", C["blue"], fmt_rate, None),
+                ("tx", "Upload", "bar", "#7C5CFF", fmt_rate, None))):
+            c = card(g)
+            c.grid(row=i // 2, column=i % 2, sticky="nsew", padx=4, pady=5)
+            label(c, t, 15, "bold", anchor="w").pack(fill="x", padx=18, pady=(14, 0))
+            ch = Chart(c, 200, col, kind, fmt, ymax)
+            ch.pack(fill="x", padx=12, pady=(4, 12))
+            self.ch[k] = ch
+
+    def refresh(self):
+        st = self.app.D.get("state")
+        if st:
+            names = {"Alle Geräte": "all"}
+            for d in st["devices"]:
+                names[f"{dev_name(d)}  ({d['ip']})"] = d["ip"]
+            if names != self.devmap:
+                self.devmap = names
+                self.dev.configure(values=list(names))
+                if self.dev.get() not in names:
+                    self.dev.set("Alle Geräte")
+        self.load()
+
+    def load(self, force=False):
+        if self.busy or (not force and time.time() - self.last < 8):
+            return
+        self.busy = True
+        r, dev = self.RNG[self.rng.get()], self.devmap.get(self.dev.get(), "all")
+        self.app.bg(lambda: self.app.api.req(f"/api/chart?range={r}&dev={dev}"), self.got)
+
+    def got(self, j):
+        self.busy, self.last = False, time.time()
+        if isinstance(j, Exception):
+            return
+        src = "pc" if self.src.get() == "Dieser PC" else "router"
+        self.ch["avail"].set(j["labels"], j["avail"])
+        self.ch["ms"].set(j["labels"], j["ms"])
+        self.ch["rx"].set(j["labels"], j.get(src + "_rx", []))
+        self.ch["tx"].set(j["labels"], j.get(src + "_tx", []))
+
+
+# ---------------------------------------------------------------- Seite: Protokoll
+class LogPage(Page):
+    title, subtitle = "Protokoll", "Jedes Online/Offline-Ereignis – Doppelklick auf eine Zeile öffnet die Geräte-Infos"
+
+    def build(self):
+        self.rows, self.shown_key, self.last = [], None, 0
+        bar = ctk.CTkFrame(self.body, fg_color="transparent")
+        bar.pack(fill="x", padx=4, pady=(0, 8))
+        self.dev = optmenu(bar, ["Alle Geräte"], lambda v: self.render(), 220)
+        self.dev.pack(side="left", padx=(0, 8))
+        self.ev = seg(bar, ["Alle", "EIN", "AUS", "NEU"], lambda v: self.render(), 250)
+        self.ev.pack(side="left", padx=4)
+        self.q = entry(bar, "Suchen …", 200)
+        self.q.pack(side="left", padx=8)
+        self.q.bind("<KeyRelease>", lambda e: self.render())
+        button(bar, "Leeren", self.clear, "danger", width=80, height=34).pack(side="right", padx=(6, 0))
+        button(bar, "Als CSV speichern", self.export, "soft", width=150, height=34).pack(side="right", padx=4)
+        c = card(self.body)
+        c.pack(fill="x", padx=4, pady=4)
+        s = ttk.Style()
+        s.theme_use("clam")
+        s.configure("Treeview", background="white", fieldbackground="white", foreground=C["ink"], rowheight=31, borderwidth=0, font=(K.FONT, 10))
+        s.configure("Treeview.Heading", background=C["sky"], foreground=C["blue2"], font=(K.FONT, 10, "bold"), relief="flat", padding=8)
+        s.map("Treeview", background=[("selected", C["sky2"])], foreground=[("selected", C["ink"])])
+        s.map("Treeview.Heading", background=[("active", C["sky2"])])
+        cols = ("zeit", "ereignis", "name", "ip", "hinweis")
+        self.tree = ttk.Treeview(c, columns=cols, show="headings", height=17)
+        for k, t, w in (("zeit", "Zeit", 150), ("ereignis", "Ereignis", 80), ("name", "Gerät", 200), ("ip", "IP-Adresse", 130), ("hinweis", "Hinweis", 300)):
+            self.tree.heading(k, text=t)
+            self.tree.column(k, width=w, anchor="w", stretch=(k == "hinweis"))
+        self.tree.tag_configure("EIN", foreground=C["ok"])
+        self.tree.tag_configure("AUS", foreground=C["bad"])
+        self.tree.tag_configure("NEU", foreground=C["blue"])
+        self.tree.tag_configure("odd", background="#F8FAFE")
+        sb = ctk.CTkScrollbar(c, command=self.tree.yview, button_color=C["sky2"], button_hover_color=C["blue"])
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y", pady=10, padx=(0, 8))
+        self.tree.pack(fill="both", expand=True, padx=(12, 0), pady=10)
+        self.tree.bind("<Double-1>", self.dbl)
+        self.cnt = label(self.body, "", 12, color=C["mu"], anchor="w")
+        self.cnt.pack(fill="x", padx=8)
+
+    def dbl(self, e):
+        it = self.tree.focus()
+        if it:
+            self.app.show_info(self.tree.item(it, "values")[3])
+
+    def refresh(self):
+        if time.time() - self.last < 4:
+            return
+        self.last = time.time()
+        self.app.bg(lambda: self.app.api.req("/api/log")["log"], self.got)
+
+    def got(self, rows):
+        if isinstance(rows, Exception):
+            return
+        key = (len(rows), rows[0] if rows else None)
+        if key != self.shown_key:
+            self.rows, self.shown_key = rows, key
+            names = sorted({f"{r[2] or r[1]}  ({r[1]})" for r in rows})
+            self.dev.configure(values=["Alle Geräte"] + names)
+            self.render()
+
+    def render(self):
+        dv, ev, q = self.dev.get(), self.ev.get(), self.q.get().strip().lower()
+        out = []
+        for r in self.rows:
+            if dv != "Alle Geräte" and f"{r[2] or r[1]}  ({r[1]})" != dv:
+                continue
+            if ev != "Alle" and r[3] != ev:
+                continue
+            if q and q not in " ".join(r).lower():
+                continue
+            out.append(r)
+            if len(out) >= 1500:
+                break
+        self.tree.delete(*self.tree.get_children())
+        for i, r in enumerate(out):
+            self.tree.insert("", "end", values=(r[0], r[3], r[2] or "(ohne Namen)", r[1], r[4]), tags=(r[3], "odd" if i % 2 else ""))
+        self.cnt.configure(text=f"{len(out)} Einträge angezeigt (von {len(self.rows)})")
+
+    def export(self):
+        fn = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="ip-monitor-protokoll.csv", filetypes=[("CSV", "*.csv")])
+        if fn:
+            self.app.bg(lambda: self.app.api.req("/api/log.csv", raw=True), lambda b: (open(fn, "wb").write(b), self.app.toast("Protokoll gespeichert")) if not isinstance(b, Exception) else self.app.toast("Speichern fehlgeschlagen", True))
+
+    def clear(self):
+        if messagebox.askyesno("Protokoll leeren", "Das ganze Protokoll wirklich löschen?"):
+            self.app.post("/api/clearlog", {}, ok="Protokoll geleert", after=lambda: (setattr(self, "last", 0), setattr(self, "shown_key", None)))
+
+
+# ---------------------------------------------------------------- Seite: Neue Geraete
+class NeuRow(ctk.CTkFrame):
+    def __init__(self, master, d, app):
+        super().__init__(master, fg_color="white", corner_radius=14, border_width=1, border_color=C["line"])
+        self.app, self.d, self.cur = app, d, None
+        self.grid_columnconfigure(1, weight=1)
+        self.bd = badge(self, "NEU", "white", C["blue"], 11)
+        self.bd.grid(row=0, column=0, rowspan=2, padx=(16, 10), pady=12)
+        self.n = label(self, "", 14, "bold", anchor="w")
+        self.n.grid(row=0, column=1, sticky="sw", pady=(9, 0))
+        self.s = label(self, "", 11, color=C["mu"], anchor="w")
+        self.s.grid(row=1, column=1, sticky="nw", pady=(0, 9))
+        self.when = label(self, "", 12, color=C["mu"])
+        self.when.grid(row=0, column=2, rowspan=2, padx=10)
+        self.w = button(self, "Überwachen", lambda: app.post("/api/add", {"ip": self.d["ip"], "name": self.d["name"]}, ok="Wird überwacht"), "soft", width=110, height=32)
+        self.w.grid(row=0, column=3, rowspan=2, padx=4)
+        self.tag = badge(self, "überwacht", C["ok"], C["okbg"])
+        self.g = button(self, "Gesehen", lambda: app.post("/api/neu/ack", {"key": self.d["key"]}, ok="Bestätigt"), "primary", width=90, height=32)
+        self.g.grid(row=0, column=4, rowspan=2, padx=(4, 14))
+        self.bind("<Button-1>", lambda e: app.show_info(self.d["ip"]))
+
+    def update(self, d):
+        self.d = d
+        t = (d["name"], d["ip"], d["mac"], d["neu"], d["ueberwacht"], d["erst"], d["zeit"])
+        if t == self.cur:
+            return
+        self.cur = t
+        self.n.configure(text=d["name"] or "(ohne Namen)")
+        self.s.configure(text=d["ip"] + ("  ·  " + d["mac"] if d["mac"] else ""))
+        self.bd.configure(text="NEU" if d["neu"] else "bekannt", fg_color=C["blue"] if d["neu"] else "#E3EAF5", text_color="white" if d["neu"] else C["mu"])
+        self.when.configure(text="beim Erstscan" if d["erst"] else "entdeckt " + d["zeit"][:16])
+        if d["ueberwacht"]:
+            self.w.grid_forget()
+            self.tag.grid(row=0, column=3, rowspan=2, padx=4)
+        else:
+            self.tag.grid_forget()
+            self.w.grid(row=0, column=3, rowspan=2, padx=4)
+        if d["neu"]:
+            self.g.grid(row=0, column=4, rowspan=2, padx=(4, 14))
+        else:
+            self.g.grid_forget()
+
+
+class NeuPage(Page):
+    title, subtitle = "Neue Geräte", "Alles, was nach dem ersten Scan im Netz auftaucht, bleibt hier, bis du es bestätigst"
+
+    def build(self):
+        bar = ctk.CTkFrame(self.body, fg_color="transparent")
+        bar.pack(fill="x", padx=4, pady=(0, 8))
+        self.f = seg(bar, ["Neu", "Alle erkannten"], lambda v: self.refresh(), 250)
+        self.f.pack(side="left")
+        button(bar, "Alle bestätigen", lambda: self.app.post("/api/neu/ack", {"all": True}, ok="Alle bestätigt"), "soft", width=140, height=34).pack(side="right", padx=4)
+        button(bar, "Jetzt suchen", lambda: self.app.post("/api/discover", {}, ok="Suche gestartet"), "primary", width=130, height=34).pack(side="right", padx=4)
+        label(self.body, "Das Programm sucht automatisch alle paar Minuten im Netz. Der erste Scan zählt als Basis.", 12, color=C["mu"], anchor="w").pack(fill="x", padx=8, pady=(0, 6))
+        self.box = ctk.CTkFrame(self.body, fg_color="transparent")
+        self.box.pack(fill="x", padx=4)
+        self.lst = RowList(self.box, lambda p, d: NeuRow(p, d, self.app), "Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.")
+
+    def refresh(self):
+        items = self.app.D.get("neu", [])
+        if self.f.get() == "Neu":
+            items = [x for x in items if x["neu"]]
+        self.lst.empty.configure(text="Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier." if self.f.get() == "Neu" else "Noch nichts erkannt.")
+        self.lst.sync(items, lambda x: x["key"])
+
+
+# ---------------------------------------------------------------- Seite: Toene & Prioritaet
+class SoundPicker(ctk.CTkFrame):
+    """Auswahlfeld fuer einen Ton + Probehoer-Knopf."""
+
+    def __init__(self, master, app, value, on_change, extra=(), width=210, resolve=None):
+        super().__init__(master, fg_color="transparent")
+        self.app, self.on_change, self.resolve = app, on_change, resolve or (lambda v: v)
+        self.items = list(extra) + sounds.library(app.gui["custom_sounds"])
+        self.l2id = {lab: i for i, lab in self.items}
+        self.id2l = {i: lab for i, lab in self.items}
+        self.menu = optmenu(self, [lab for _, lab in self.items], self._chg, width)
+        self.menu.pack(side="left")
+        button(self, "▶", self._play, "soft", width=36, height=32).pack(side="left", padx=(6, 0))
+        self.value = None
+        self.set(value)
+
+    def set(self, value):
+        if value != self.value:
+            self.value = value
+            self.menu.set(self.id2l.get(value, sounds.label(value)))
+
+    def _chg(self, lab):
+        self.value = self.l2id[lab]
+        self.on_change(self.value)
+
+    def _play(self):
+        if not sounds.play(self.resolve(self.value)):
+            self.app.toast("Kein Ton ausgewählt" if not self.resolve(self.value) else "Ton konnte hier nicht abgespielt werden", not self.resolve(self.value) is None and False)
+
+
+class DevPrioRow(ctk.CTkFrame):
+    def __init__(self, master, d, app, page):
+        super().__init__(master, fg_color="white", corner_radius=14, border_width=1, border_color=C["line"])
+        self.app, self.ip, self.page, self.cur = app, d["ip"], page, {}
+        self.grid_columnconfigure(0, weight=1)
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 4))
+        self.dot = PulseDot(top, "white", 20)
+        self.dot.pack(side="left", padx=(0, 8))
+        self.n = label(top, "", 14, "bold")
+        self.n.pack(side="left")
+        self.ipl = label(top, "", 12, color=C["mu"])
+        self.ipl.pack(side="left", padx=10)
+        self.prio = seg(top, ["Hoch", "Normal", "Niedrig", "Aus"], self.set_prio, 300)
+        self.prio.pack(side="right")
+        label(top, "Priorität", 12, color=C["mu"]).pack(side="right", padx=8)
+        low = ctk.CTkFrame(self, fg_color="transparent")
+        low.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 12))
+        std = [("std", "Standard der Stufe"), ("kein", "Kein Ton")]
+        pre = lambda ev: (lambda v: self.page.preset_sound(self.cur.get("prio", "normal"), ev) if v == "std" else ("" if v == "kein" else v))
+        label(low, "Ton bei ONLINE", 12, color=C["mu"]).pack(side="left", padx=(0, 6))
+        self.pon = SoundPicker(low, app, "std", lambda v: self.save(ton_online=v), std, 200, pre("online"))
+        self.pon.pack(side="left", padx=(0, 18))
+        label(low, "Ton bei OFFLINE", 12, color=C["mu"]).pack(side="left", padx=(0, 6))
+        self.pof = SoundPicker(low, app, "std", lambda v: self.save(ton_offline=v), std, 200, pre("offline"))
+        self.pof.pack(side="left", padx=(0, 18))
+        label(low, "Meldung", 12, color=C["mu"]).pack(side="left", padx=(0, 6))
+        self.mel = optmenu(low, ["Standard", "Ja", "Nein"], lambda v: self.save(meldung={"Standard": "std", "Ja": "ja", "Nein": "nein"}[v]), 120)
+        self.mel.pack(side="left")
+
+    def save(self, **kw):
+        self.cur.update(kw)
+        self.app.post("/api/device", {"ip": self.ip, **kw}, ok="Gespeichert")
+
+    def set_prio(self, v):
+        self.save(prio=v.lower())
+
+    def update(self, d):
+        self.dot.set(d["status"])
+        if self.cur.get("_n") != (dev_name(d), d["ip"]):
+            self.cur["_n"] = (dev_name(d), d["ip"])
+            self.n.configure(text=dev_name(d))
+            self.ipl.configure(text=d["ip"])
+        for k in ("prio", "ton_online", "ton_offline", "meldung"):
+            if self.cur.get("srv_" + k) != d.get(k):
+                self.cur["srv_" + k] = d.get(k)
+                self.cur[k] = d.get(k)
+                if k == "prio":
+                    self.prio.set(PRIO_TXT.get(d["prio"], "Normal"))
+                elif k == "ton_online":
+                    self.pon.set(d["ton_online"])
+                elif k == "ton_offline":
+                    self.pof.set(d["ton_offline"])
+                else:
+                    self.mel.set({"std": "Standard", "ja": "Ja", "nein": "Nein"}[d["meldung"]])
+
+
+class SoundPage(Page):
+    title, subtitle = "Töne & Priorität", "Töne getrennt einstellen – Priorität und Töne für jedes Gerät einzeln"
+    REP = {"nie": 0, "alle 15 Sekunden": 15, "alle 30 Sekunden": 30, "jede Minute": 60, "alle 5 Minuten": 300}
+    DESC = {"hoch": "Wichtige Geräte (Router, Server, Kamera). Der Alarmton wiederholt sich, bis du ihn bestätigst.",
+            "normal": "Standard für die meisten Geräte: ein Ton und eine Meldung beim Wechsel.",
+            "niedrig": "Unwichtige Geräte: nur ein leiser Hinweis, wenn sie ausfallen, keine Meldung.",
+            "aus": "Keine Töne und keine Meldungen – das Gerät steht nur im Protokoll."}
+
+    def build(self):
+        self.pick = {}
+        self.tabs = seg(self.body, ["Töne", "Priorität & Geräte"], self.switch, 340)
+        self.tabs.pack(anchor="w", padx=4, pady=(0, 8))
+        self.t1 = ctk.CTkFrame(self.body, fg_color="transparent")
+        self.t2 = ctk.CTkFrame(self.body, fg_color="transparent")
+        # ---- Toene
+        c = card(self.t1)
+        c.pack(fill="x", pady=6, padx=4)
+        top = ctk.CTkFrame(c, fg_color="transparent")
+        top.pack(fill="x", padx=20, pady=(16, 4))
+        label(top, "Töne", 16, "bold").pack(side="left")
+        self.master_sw = ctk.CTkSwitch(top, text="Alle Töne an", command=self.set_master, progress_color=C["blue"], font=font(13, "bold"), text_color=C["ink"])
+        self.master_sw.pack(side="right")
+        label(c, "Ton bei „online“ und „offline“ stellst du je Priorität und je Gerät unter „Priorität & Geräte“ ein. Hier sind die Programm-Töne:", 12, color=C["mu"],
+              anchor="w", wraplength=800, justify="left").pack(fill="x", padx=20)
+        g = ctk.CTkFrame(c, fg_color="transparent")
+        g.pack(fill="x", padx=20, pady=(8, 16))
+        for r, (k, t, h) in enumerate((("start", "Programmstart", "Klang beim Öffnen des Programms"), ("neu", "Neues Gerät entdeckt", "wenn ein unbekanntes Gerät im Netz auftaucht"),
+                                       ("scan", "Scan fertig", "wenn ein Netz-Scan abgeschlossen ist"))):
+            label(g, t, 14, "bold", anchor="w").grid(row=r, column=0, sticky="w", pady=7)
+            label(g, h, 12, color=C["mu"], anchor="w").grid(row=r, column=1, sticky="w", padx=16)
+            p = SoundPicker(g, self.app, "", lambda v, k=k: self.app.save_settings({"sound": {k: v}}), [("", "Kein Ton")], 230)
+            p.grid(row=r, column=2, sticky="e", padx=(10, 0))
+            g.grid_columnconfigure(1, weight=1)
+            self.pick[("sound", k)] = p
+        self.cust = self.mk_section(self.t1, "Eigene Töne")
+        row = ctk.CTkFrame(self.cust.inner, fg_color="transparent")
+        row.pack(fill="x")
+        button(row, "WAV-Datei hinzufügen …", self.add_custom, "primary", width=200).pack(side="left")
+        label(row, "Eigene Dateien erscheinen danach in allen Ton-Auswahlfeldern.", 12, color=C["mu"]).pack(side="left", padx=12)
+        self.custbox = ctk.CTkFrame(self.cust.inner, fg_color="transparent", height=1)
+        self.custbox.pack(fill="x", pady=(8, 0))
+        lib = self.mk_section(self.t1, "Klangbibliothek zum Probehören")
+        self.libbox = lib.inner
+        self.build_lib()
+        # ---- Prioritaet
+        c = card(self.t2)
+        c.pack(fill="x", pady=6, padx=4)
+        label(c, "Prioritätsstufen", 16, "bold", anchor="w").pack(fill="x", padx=20, pady=(16, 0))
+        label(c, "Jede Stufe legt fest, welche Töne gelten. Einzelne Geräte kannst du darunter abweichend einstellen.", 12, color=C["mu"], anchor="w").pack(fill="x", padx=20, pady=(0, 8))
+        gr = ctk.CTkFrame(c, fg_color="transparent")
+        gr.pack(fill="x", padx=14, pady=(0, 16))
+        for i, k in enumerate(("hoch", "normal", "niedrig", "aus")):
+            gr.grid_columnconfigure(i, weight=1, uniform="p")
+            f = ctk.CTkFrame(gr, fg_color="#F7FAFF", corner_radius=14, border_width=1, border_color=C["line"])
+            f.grid(row=0, column=i, sticky="nsew", padx=6)
+            fg, bg = PRIO_COL[k]
+            badge(f, "  " + PRIO_TXT[k] + "  ", fg, bg, 12).pack(anchor="w", padx=14, pady=(14, 6))
+            label(f, self.DESC[k], 11, color=C["mu"], anchor="w", wraplength=170, justify="left").pack(fill="x", padx=14)
+            if k != "aus":
+                label(f, "Ton bei ONLINE", 11, "bold", C["mu"], anchor="w").pack(fill="x", padx=14, pady=(10, 0))
+                po = SoundPicker(f, self.app, "", lambda v, k=k: self.app.save_settings({"prio": {k: {"online": v}}}), [("", "Kein Ton")], 110)
+                po.pack(anchor="w", padx=14, pady=2)
+                label(f, "Ton bei OFFLINE", 11, "bold", C["mu"], anchor="w").pack(fill="x", padx=14, pady=(6, 0))
+                pf = SoundPicker(f, self.app, "", lambda v, k=k: self.app.save_settings({"prio": {k: {"offline": v}}}), [("", "Kein Ton")], 110)
+                pf.pack(anchor="w", padx=14, pady=2)
+                sw = ctk.CTkSwitch(f, text="Meldung anzeigen", progress_color=C["blue"], font=font(12), text_color=C["ink"],
+                                   command=lambda k=k: self.app.save_settings({"prio": {k: {"meldung": bool(self.pick[("meldung", k)].get())}}}))
+                sw.pack(anchor="w", padx=14, pady=(10, 4))
+                label(f, "Ton wiederholen", 11, "bold", C["mu"], anchor="w").pack(fill="x", padx=14, pady=(4, 0))
+                rep = optmenu(f, list(self.REP), lambda v, k=k: self.app.save_settings({"prio": {k: {"wiederholen": self.REP[v]}}}), 160)
+                rep.pack(anchor="w", padx=14, pady=(2, 16))
+                self.pick[("online", k)], self.pick[("offline", k)], self.pick[("meldung", k)], self.pick[("rep", k)] = po, pf, sw, rep
             else:
-                e["ip"], e["last"] = h["ip"], now
-                if h["name"] and (not e.get("name") or (ga.meaningless_host(e["name"]) and not ga.meaningless_host(h["name"]))):
-                    e["name"] = h["name"]
-        if erst:
-            REG["baseline"], REG["t0"] = True, now
-        save_reg()
-    for e in neue:
-        add_log(e["ip"], e["name"], "NEU", "Neues Gerät im Netz" + (" (MAC " + e["mac"] + ")" if e["mac"] else ""))
+                ctk.CTkFrame(f, fg_color="transparent", height=150).pack()
+        c = self.mk_section(self.t2, "Geräte einzeln einstellen", "Jedes Gerät hat eine Priorität. Ton online, Ton offline und Meldung kannst du bei Bedarf einzeln abweichend wählen.")
+        self.devlist = RowList(c.inner, lambda p, d: DevPrioRow(p, d, self.app, self), "Noch keine Geräte überwacht.")
+        self.switch("Töne")
+
+    def mk_section(self, parent, title, hint=None):
+        c = card(parent)
+        c.pack(fill="x", pady=6, padx=4)
+        label(c, title, 16, "bold", anchor="w").pack(fill="x", padx=20, pady=(16, 4))
+        if hint:
+            label(c, hint, 12, color=C["mu"], anchor="w", wraplength=800, justify="left").pack(fill="x", padx=20)
+        c.inner = ctk.CTkFrame(c, fg_color="transparent")
+        c.inner.pack(fill="x", padx=20, pady=(6, 16))
+        return c
+
+    def switch(self, v):
+        self.t1.pack_forget()
+        self.t2.pack_forget()
+        (self.t1 if v == "Töne" else self.t2).pack(fill="x")
+
+    def preset_sound(self, prio, ev):
+        s = self.app.D.get("settings") or {}
+        return ((s.get("prio") or {}).get(prio) or {}).get(ev, "")
+
+    def build_lib(self):
+        for w in self.libbox.winfo_children():
+            w.destroy()
+        lib = sounds.library(self.app.gui["custom_sounds"])
+        for i, (sid, lab) in enumerate(lib):
+            self.libbox.grid_columnconfigure(i % 3, weight=1, uniform="l")
+            f = ctk.CTkFrame(self.libbox, fg_color="#F7FAFF", corner_radius=12, height=44)
+            f.grid(row=i // 3, column=i % 3, sticky="ew", padx=4, pady=4)
+            label(f, lab, 12, "bold", anchor="w").pack(side="left", padx=12, pady=8)
+            button(f, "▶", lambda s=sid: sounds.play(s), "soft", width=34, height=28).pack(side="right", padx=8)
+        self.lib_n = len(lib)
+
+    def add_custom(self):
+        fn = filedialog.askopenfilename(title="WAV-Datei wählen", filetypes=[("WAV-Ton", "*.wav")])
+        if fn and fn not in self.app.gui["custom_sounds"]:
+            self.app.gui["custom_sounds"].append(fn)
+            save_gui(self.app.gui)
+            self.app.toast("Ton hinzugefügt")
+            self.rebuild()
+
+    def rebuild(self):
+        """Nach neuen eigenen Toenen alle Auswahlfelder neu aufbauen."""
+        self.app.pages.pop("sound", None)
+        self.app.show("sound", force=True)
+
+    def refresh(self):
+        s = self.app.D.get("settings")
+        st = self.app.D.get("state")
+        if not s:
+            return
+        if s["sound"]["master"] and not self.master_sw.get():
+            self.master_sw.select()
+        elif not s["sound"]["master"] and self.master_sw.get():
+            self.master_sw.deselect()
+        for k in ("start", "neu", "scan"):
+            self.pick[("sound", k)].set(s["sound"][k])
+        for k in ("hoch", "normal", "niedrig"):
+            p = s["prio"][k]
+            self.pick[("online", k)].set(p["online"])
+            self.pick[("offline", k)].set(p["offline"])
+            (self.pick[("meldung", k)].select if p["meldung"] else self.pick[("meldung", k)].deselect)()
+            rl = next((n for n, v in self.REP.items() if v == p["wiederholen"]), "nie")
+            self.pick[("rep", k)].set(rl)
+        for w in self.custbox.winfo_children():
+            w.destroy()
+        for p in self.app.gui["custom_sounds"]:
+            r = ctk.CTkFrame(self.custbox, fg_color="#F7FAFF", corner_radius=10)
+            r.pack(fill="x", pady=2)
+            label(r, os.path.basename(p), 12, anchor="w").pack(side="left", padx=12, pady=6)
+            button(r, "Entfernen", lambda p=p: self.rm_custom(p), "danger", width=80, height=26).pack(side="right", padx=8)
+        if st:
+            self.devlist.sync(st["devices"], lambda d: d["ip"])
+
+    def rm_custom(self, p):
+        self.app.gui["custom_sounds"].remove(p)
+        save_gui(self.app.gui)
+        self.rebuild()
+
+    def set_master(self):
+        self.app.save_settings({"sound": {"master": bool(self.master_sw.get())}})
 
 
-def neu_list():
-    with LOCK:
-        have = {d["ip"] for d in cfg["devices"]}
-        t0 = REG.get("t0", 0)
-        rows = sorted(REG["devs"].values(), key=lambda e: -e["first"])
-        return [{"key": e["key"], "ip": e["ip"], "mac": e.get("mac", ""), "name": e.get("name", ""),
-                 "zeit": fmt(e["first"]), "zuletzt": fmt(e["last"]), "neu": bool(e.get("neu")),
-                 "erst": e["first"] == t0, "ueberwacht": e["ip"] in have} for e in rows]
+# ---------------------------------------------------------------- Seite: Einstellungen
+class SettingsPage(Page):
+    title, subtitle = "Einstellungen", "Verbindung, Prüfung, Push-Meldungen und Programm"
+
+    def build(self):
+        g = self.app.gui
+        # --- Verbindung
+        c = self.section("Wo läuft die Überwachung?",
+                         "„Dieser PC“: läuft nur, solange das Programm geöffnet oder im Tray ist. „NAS“: die Überwachung läuft dauerhaft auf dem NAS "
+                         "(IP Monitor Server), dieses Fenster zeigt sie nur an – auch von unterwegs.")
+        r = c.inner
+        self.mode = seg(r, ["Dieser PC", "NAS"], self.mode_changed, 220)
+        self.mode.set("NAS" if g["mode"] == "nas" else "Dieser PC")
+        self.mode.pack(anchor="w", pady=(0, 8))
+        self.nasbox = ctk.CTkFrame(r, fg_color="transparent")
+        label(self.nasbox, "Adresse des NAS (z. B. http://192.168.178.50:8766 oder https://meinnas.duckdns.org:8766)", 12, color=C["mu"], anchor="w").pack(fill="x")
+        self.url = entry(self.nasbox, "http://…", 460)
+        self.url.pack(anchor="w", pady=(2, 8))
+        self.url.insert(0, g["nas_url"])
+        label(self.nasbox, "Zugangscode (den hast du bei der ersten Einrichtung des NAS-Servers festgelegt)", 12, color=C["mu"], anchor="w").pack(fill="x")
+        self.code = entry(self.nasbox, "Zugangscode", 300, show="•")
+        self.code.pack(anchor="w", pady=(2, 8))
+        self.code.insert(0, g["nas_token"])
+        self.insec = ctk.CTkCheckBox(self.nasbox, text="Selbst signiertes Zertifikat zulassen", font=font(12), text_color=C["ink"], fg_color=C["blue"])
+        if g["nas_insecure"]:
+            self.insec.select()
+        self.insec.pack(anchor="w", pady=4)
+        self.test_lbl = label(self.nasbox, "", 12, "bold", anchor="w")
+        row = ctk.CTkFrame(self.nasbox, fg_color="transparent")
+        row.pack(anchor="w", pady=4)
+        button(row, "Verbindung testen", self.test, "soft", width=160).pack(side="left", padx=(0, 8))
+        self.test_lbl.pack(anchor="w")
+        self.apply_btn = button(r, "Speichern und neu starten", self.apply_mode, "primary", width=210)
+        self.apply_btn.pack(anchor="w", pady=(8, 0))
+        self.mode_changed(self.mode.get())
+        # --- Pruefung
+        c = self.section("Überwachung", "Wie oft geprüft wird und wann ein Gerät als offline gilt.")
+        g2 = c.inner
+        self.f = {}
+        for i, (k, t, w) in enumerate((("interval", "Prüfung alle … Sekunden", 90), ("fails", "Offline nach … Fehlversuchen", 90),
+                                       ("discover", "Neue Geräte suchen alle … Sekunden", 90), ("router", "Router-IP (für Datenverkehr)", 170))):
+            label(g2, t, 12, color=C["mu"], anchor="w").grid(row=0, column=i, sticky="w", padx=(0, 14))
+            e = entry(g2, "", w)
+            e.grid(row=1, column=i, sticky="w", padx=(0, 14), pady=(2, 0))
+            self.f[k] = e
+        button(g2, "Speichern", self.save_mon, "primary", width=110).grid(row=1, column=4, padx=4)
+        # --- Push
+        c = self.section("Push-Meldung aufs Handy (ntfy)",
+                         "Der Server schickt bei Ausfall eine Nachricht an ein ntfy-Thema. Auf dem Handy die kostenlose App „ntfy“ installieren und dasselbe Thema abonnieren. "
+                         "Wähle ein schwer zu erratendes Thema, jeder mit dem Namen kann mitlesen.")
+        g3 = c.inner
+        label(g3, "Thema", 12, color=C["mu"], anchor="w").grid(row=0, column=0, sticky="w")
+        label(g3, "Server", 12, color=C["mu"], anchor="w").grid(row=0, column=1, sticky="w", padx=14)
+        self.topic = entry(g3, "z. B. ipmonitor-x7k29q", 240)
+        self.topic.grid(row=1, column=0, sticky="w", pady=2)
+        self.nserver = entry(g3, "https://ntfy.sh", 240)
+        self.nserver.grid(row=1, column=1, sticky="w", padx=14, pady=2)
+        button(g3, "Speichern", self.save_ntfy, "primary", width=100).grid(row=1, column=2, padx=4)
+        button(g3, "Testmeldung", lambda: self.app.post("/api/pushtest", {}, ok="Testmeldung gesendet"), "soft", width=120).grid(row=1, column=3, padx=4)
+        # --- Zugangscode (nur NAS)
+        self.cc = self.section("Zugangscode ändern", "Gilt für den Server (Browser/Handy und dieses Programm im NAS-Modus). Mindestens 8 Zeichen.")
+        self.newcode = entry(self.cc.inner, "Neuer Zugangscode", 300, show="•")
+        self.newcode.pack(side="left")
+        button(self.cc.inner, "Ändern", self.change_code, "primary", width=100).pack(side="left", padx=10)
+        # --- Programm
+        c = self.section("Programm")
+        p = c.inner
+        self.auto = ctk.CTkSwitch(p, text="Mit Windows starten (im Tray, ohne Fenster)", command=self.set_auto, progress_color=C["blue"], font=font(13), text_color=C["ink"])
+        if os.name == "nt":
+            self.auto.pack(anchor="w", pady=4)
+            if self.app.autostart_on():
+                self.auto.select()
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(anchor="w", pady=6)
+        button(row, "Alles als JSON exportieren", self.export, "soft", width=210).pack(side="left", padx=(0, 8))
+        button(row, "Datenordner öffnen", self.open_data, "soft", width=170).pack(side="left")
+        self.about = label(p, "", 12, color=C["mu"], anchor="w", justify="left")
+        self.about.pack(fill="x", pady=(8, 0))
+        self.loaded = False
+
+    def mode_changed(self, v):
+        if v == "NAS":
+            self.nasbox.pack(fill="x", before=self.apply_btn)
+        else:
+            self.nasbox.pack_forget()
+
+    def cfg(self):
+        return {"mode": "nas" if self.mode.get() == "NAS" else "lokal", "nas_url": self.url.get().strip().rstrip("/"),
+                "nas_token": self.code.get(), "nas_insecure": bool(self.insec.get())}
+
+    def test(self):
+        c = self.cfg()
+        self.test_lbl.configure(text="teste …", text_color=C["mu"])
+
+        def run():
+            a = Api(c["nas_url"], c["nas_token"], c["nas_insecure"])
+            v = a.req("/api/version", timeout=6)
+            a.req("/api/state", timeout=6)
+            return v
+
+        def done(r):
+            if isinstance(r, ApiAuth):
+                self.test_lbl.configure(text="✗ Server erreicht, aber der Zugangscode ist falsch", text_color=C["bad"])
+            elif isinstance(r, Exception):
+                self.test_lbl.configure(text=f"✗ Keine Verbindung: {r}", text_color=C["bad"])
+            else:
+                self.test_lbl.configure(text=f"✓ Verbunden mit IP Monitor Server {r.get('v', '')}", text_color=C["ok"])
+        self.app.bg(run, done)
+
+    def apply_mode(self):
+        c = self.cfg()
+        if c["mode"] == "nas" and not c["nas_url"].startswith(("http://", "https://")):
+            self.app.toast("Bitte die NAS-Adresse mit http:// oder https:// eintragen", True)
+            return
+        self.app.gui.update(c)
+        save_gui(self.app.gui)
+        self.app.restart()
+
+    def save_mon(self):
+        b = {}
+        try:
+            for k in ("interval", "fails", "discover"):
+                if self.f[k].get().strip():
+                    b[k] = int(self.f[k].get())
+        except ValueError:
+            self.app.toast("Bitte ganze Zahlen eintragen", True)
+            return
+        b["router"] = self.f["router"].get().strip()
+        self.app.post("/api/settings", b, ok="Gespeichert", after=lambda: self.app.D.pop("settings", None))
+
+    def save_ntfy(self):
+        self.app.post("/api/settings", {"ntfy": {"topic": self.topic.get().strip(), "server": self.nserver.get().strip() or "https://ntfy.sh"}}, ok="Gespeichert")
+
+    def change_code(self):
+        v = self.newcode.get()
+        if len(v) < 8:
+            self.app.toast("Mindestens 8 Zeichen", True)
+            return
+        if self.app.gui["mode"] == "nas":
+            self.app.gui["nas_token"] = v
+            save_gui(self.app.gui)
+            self.app.api.token = v
+        self.app.post("/api/settings", {"zugangscode": v}, ok="Zugangscode geändert", after=lambda: self.newcode.delete(0, "end"))
+
+    def set_auto(self):
+        self.app.set_autostart(bool(self.auto.get()))
+
+    def export(self):
+        fn = filedialog.asksaveasfilename(defaultextension=".json", initialfile="ip-monitor-export.json", filetypes=[("JSON", "*.json")])
+        if fn:
+            self.app.bg(lambda: self.app.api.req("/api/export.json", raw=True),
+                        lambda b: self.app.toast("Speichern fehlgeschlagen", True) if isinstance(b, Exception) else (open(fn, "wb").write(b), self.app.toast("Export gespeichert")))
+
+    def open_data(self):
+        try:
+            if os.name == "nt":
+                os.startfile(DATA_DIR)
+            else:
+                subprocess.Popen(["xdg-open", DATA_DIR])
+        except Exception:
+            self.app.toast(DATA_DIR)
+
+    def refresh(self):
+        s = self.app.D.get("settings")
+        nas = self.app.gui["mode"] == "nas"
+        if nas:
+            self.cc.pack(fill="x", pady=7, padx=4, before=self.cc.master.winfo_children()[-1]) if not self.cc.winfo_ismapped() else None
+        else:
+            self.cc.pack_forget()
+        where = f"NAS {self.app.gui['nas_url']}" if nas else DATA_DIR
+        self.about.configure(text=f"IP Monitor {VERSION}   ·   Überwachung läuft auf: {'dem ' + where if nas else 'diesem PC'}\nDaten: {where if not nas else 'liegen auf dem NAS'}")
+        if s and not self.loaded:
+            self.loaded = True
+            for k in ("interval", "fails", "discover", "router"):
+                self.f[k].delete(0, "end")
+                self.f[k].insert(0, str(s[k]))
+            self.topic.delete(0, "end")
+            self.topic.insert(0, s["ntfy"]["topic"])
+            self.nserver.delete(0, "end")
+            self.nserver.insert(0, s["ntfy"]["server"])
+        if "settings" not in self.app.D:
+            self.loaded = False
 
 
-def neu_ack(key=None):
-    with LOCK:
-        for k, e in REG["devs"].items():
-            if key is None or k == key:
-                e["neu"] = False
-        save_reg()
+# ---------------------------------------------------------------- Geraete-Infos
+class InfoWin(ctk.CTkToplevel):
+    def __init__(self, app, ip):
+        super().__init__(app)
+        self.app, self.ip = app, ip
+        self.title(f"Geräte-Infos {ip}")
+        self.geometry("620x680")
+        self.configure(fg_color=C["bg"])
+        self.after(200, lambda: self.lift())
+        label(self, ip, 22, "bold", anchor="w").pack(fill="x", padx=22, pady=(18, 0))
+        self.sub = label(self, "wird ausgelesen … (kann einige Sekunden dauern)", 12, color=C["mu"], anchor="w")
+        self.sub.pack(fill="x", padx=22)
+        self.prog = ctk.CTkProgressBar(self, mode="indeterminate", height=6, progress_color=C["blue"], fg_color=C["sky"])
+        self.prog.pack(fill="x", padx=22, pady=8)
+        self.prog.start()
+        self.box = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=C["sky2"])
+        self.box.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        app.bg(lambda: app.api.req("/api/scan?ip=" + ip, timeout=90), self.got)
+
+    def row(self, parent, k, v):
+        r = ctk.CTkFrame(parent, fg_color="transparent")
+        r.pack(fill="x", padx=14, pady=3)
+        label(r, k, 12, "bold", C["mu"], anchor="w", width=150).pack(side="left", anchor="n")
+        label(r, str(v), 12, anchor="w", justify="left", wraplength=380).pack(side="left", fill="x", expand=True)
+
+    def got(self, r):
+        if not self.winfo_exists():
+            return
+        self.prog.stop()
+        self.prog.destroy()
+        if isinstance(r, Exception):
+            self.sub.configure(text=f"Fehler: {r}", text_color=C["bad"])
+            return
+        self.sub.configure(text=r.get("auto_name") or r.get("hostname") or "")
+        c = card(self.box)
+        c.pack(fill="x", pady=6, padx=4)
+        label(c, "Allgemein", 15, "bold", anchor="w").pack(fill="x", padx=14, pady=(12, 4))
+        mac = r.get("mac") or ""
+        tt = r.get("typ_tipp")
+        srv = r.get("server")
+        rows = [("Status", "erreichbar" if r.get("erreichbar") else "keine Antwort"), ("Erkannter Name", r.get("auto_name")), ("Hostname", r.get("hostname")),
+                ("MAC / Hersteller", (mac + "  " + (r.get("hersteller") or "")).strip()),
+                ("Betriebssystem-Tipp", (r.get("os_tipp") or "") + (f" (TTL {r['ttl']})" if r.get("ttl") and "TTL" not in (r.get("os_tipp") or "") else "")),
+                ("Geräte-Tipp", ", ".join(tt) if isinstance(tt, list) else tt), ("Webserver", ", ".join(map(str, srv)) if isinstance(srv, list) else srv),
+                ("mDNS", r.get("mdns")), ("NetBIOS", r.get("netbios")), ("SNMP", r.get("snmp")), ("UPnP", r.get("upnp")), ("Hinweis", r.get("hinweis"))]
+        for k, v in rows:
+            if v:
+                self.row(c, k, v if not isinstance(v, (dict, list)) else json.dumps(v, ensure_ascii=False))
+        label(c, "", 4).pack()
+        ports = r.get("ports") or []
+        if ports:
+            c = card(self.box)
+            c.pack(fill="x", pady=6, padx=4)
+            label(c, f"Offene Ports ({len(ports)})", 15, "bold", anchor="w").pack(fill="x", padx=14, pady=(12, 4))
+            for p in ports:
+                t = f"{p.get('port')}  {p.get('dienst', '')}"
+                extra = p.get("titel") or ""
+                z = p.get("zertifikat") or {}
+                if isinstance(z, dict) and z.get("subject"):
+                    extra += ("  ·  " if extra else "") + "Zertifikat: " + str(z["subject"])
+                self.row(c, t, extra or "–")
+            label(c, "", 4).pack()
+        if not any(v for _, v in rows) and not ports:
+            label(self.box, "Dieses Gerät gibt keine Infos preis.", 13, color=C["mu"]).pack(pady=20)
 
 
-def scan_default():
-    try:
-        scan_range(default_prefix(), register=True)
-    except Exception:
-        pass
+# ---------------------------------------------------------------- Mini-Fenster an der Uhr
+class MiniWin(ctk.CTkToplevel):
+    W, H = 330, 420
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.configure(fg_color=C["blue"])
+        x, y = self.work_corner()
+        self.geometry(f"{self.W}x{self.H}+{x - self.W - 12}+{y - self.H - 12}")
+        inner = ctk.CTkFrame(self, fg_color=C["bg"], corner_radius=0)
+        inner.pack(fill="both", expand=True, padx=2, pady=2)
+        top = ctk.CTkFrame(inner, fg_color=C["blue"], corner_radius=0, height=52)
+        top.pack(fill="x")
+        top.pack_propagate(False)
+        label(top, "IP Monitor", 15, "bold", "white").pack(side="left", padx=14)
+        self.sum = label(top, "", 12, color="#DCE8FF")
+        self.sum.pack(side="left")
+        x_ = ctk.CTkButton(top, text="✕", width=30, height=28, fg_color="transparent", hover_color=C["blue2"], text_color="white", command=self.destroy)
+        x_.pack(side="right", padx=8)
+        self.box = ctk.CTkScrollableFrame(inner, fg_color="transparent", scrollbar_button_color=C["sky2"])
+        self.box.pack(fill="both", expand=True, padx=6, pady=6)
+        self.neu = label(inner, "", 12, "bold", C["blue2"])
+        self.neu.pack(pady=(0, 4))
+        button(inner, "Programm öffnen", app.show_main, "primary", height=34).pack(fill="x", padx=12, pady=(0, 12))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.rows = {}
+        self.focus_force()
+        self.refresh()
+        self.tick()
+
+    def work_corner(self):
+        if os.name == "nt":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                r = wintypes.RECT()
+                ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0)
+                return r.right, r.bottom
+            except Exception:
+                pass
+        return self.winfo_screenwidth(), self.winfo_screenheight() - 40
+
+    def tick(self):
+        if not self.winfo_exists():
+            return
+        self.refresh()
+        self.after(1500, self.tick)
+
+    def refresh(self):
+        st = self.app.D.get("state")
+        if not st:
+            return
+        devs = st["devices"]
+        up = sum(1 for d in devs if d["status"] == "EIN")
+        self.sum.configure(text=f"  {up} von {len(devs)} online")
+        for ip in list(self.rows):
+            if ip not in {d["ip"] for d in devs}:
+                self.rows.pop(ip).destroy()
+        for d in sorted(devs, key=lambda d: (d["status"] != "AUS", dev_name(d).lower())):
+            if d["ip"] not in self.rows:
+                f = ctk.CTkFrame(self.box, fg_color="white", corner_radius=10)
+                f.dot = PulseDot(f, "white", 18)
+                f.dot.pack(side="left", padx=(8, 4), pady=6)
+                f.n = label(f, "", 12, "bold", anchor="w")
+                f.n.pack(side="left", fill="x", expand=True)
+                f.s = label(f, "", 11, "bold")
+                f.s.pack(side="right", padx=8)
+                self.rows[d["ip"]] = f
+                f.pack(fill="x", pady=2)
+            f = self.rows[d["ip"]]
+            f.dot.set(d["status"])
+            f.n.configure(text=dev_name(d))
+            f.s.configure(text={"EIN": "EIN", "AUS": "AUS"}.get(d["status"], "…"), text_color=C["ok"] if d["status"] == "EIN" else C["bad"] if d["status"] == "AUS" else C["mu"])
+        n = sum(1 for x in self.app.D.get("neu", []) if x["neu"])
+        self.neu.configure(text=f"✚ {n} neue{'s' if n == 1 else ''} Gerät{'e' if n != 1 else ''}" if n else "")
 
 
-def discover_loop():
-    STOP.wait(6)
-    while not STOP.is_set():
-        scan_default()
-        STOP.wait(max(60, int(cfg.get("discover", 300))))
-
-
-# ---------------------------------------------------------------- Symbol neben der Uhr + Mini-Fenster
-MINI_W, MINI_H, MINI_TITLE = 380, 640, "IP Monitor Mini"
-
-
-def browser_exe():
-    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
-        if not base:
-            continue
-        for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
-            p = os.path.join(base, rel)
-            if os.path.exists(p):
-                return p
-    return None
-
-
-def mini_hwnd():
-    """Handle des offenen Mini-Fensters (nur Windows), sonst None."""
-    if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    found = []
-    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-
-    def cb(h, _):
-        if u.IsWindowVisible(h):
-            n = u.GetWindowTextLengthW(h)
-            if n:
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u.GetWindowTextW(h, buf, n + 1)
-                if buf.value.startswith(MINI_TITLE):
-                    found.append(h)
-        return True
-
-    u.EnumWindows(proc(cb), 0)
-    return found[0] if found else None
-
-
-def place_mini(h):
-    """Fenster unten rechts oberhalb der Taskleiste (neben der Uhr) platzieren und nach vorn holen."""
-    import ctypes
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                               wintypes.UINT]
-    rc = wintypes.RECT()
-    u.SystemParametersInfoW(0x0030, 0, ctypes.byref(rc), 0)          # SPI_GETWORKAREA = ohne Taskleiste
-    try:
-        sc = u.GetDpiForSystem() / 96.0
-    except Exception:
-        sc = 1.0
-    w = min(int(MINI_W * sc), rc.right - rc.left)
-    hh = min(int(MINI_H * sc), rc.bottom - rc.top)
-    x, y = rc.right - w - int(10 * sc), rc.bottom - hh - int(10 * sc)
-    u.ShowWindow(h, 9)                                               # SW_RESTORE
-    u.SetWindowPos(h, 0, x, y, w, hh, 0x0040)                        # SWP_SHOWWINDOW
-    u.SetForegroundWindow(h)
-
-
-def open_mini():
-    url = f"http://{HOST}:{PORT}/mini"
-    h = mini_hwnd()
-    if h:
-        place_mini(h)
-        return
-    exe = browser_exe() if os.name == "nt" else None
-    if not exe:
-        webbrowser.open(url)
-        return
-    prof = os.path.join(DATA_DIR, "mini-profil")
-    try:
-        TRAY["mini"] = subprocess.Popen(
-            [exe, "--app=" + url, f"--window-size={MINI_W},{MINI_H}", "--user-data-dir=" + prof,
-             "--no-first-run", "--no-default-browser-check", "--disable-extensions"], creationflags=0x08000000)
-    except Exception:
-        webbrowser.open(url)
-        return
-
-    def warten_und_platzieren():
-        for _ in range(40):
-            time.sleep(0.25)
-            hw = mini_hwnd()
-            if hw:
-                time.sleep(0.3)
-                place_mini(hw)
-                return
-
-    threading.Thread(target=warten_und_platzieren, daemon=True).start()
-
-
-def tray_summary():
-    with LOCK:
-        sts = [state.get(d["ip"], {}).get("status") for d in cfg["devices"]]
-        neu = sum(1 for e in REG["devs"].values() if e.get("neu"))
-    return sts.count("EIN"), sts.count("AUS"), len(sts), neu
-
-
-def tray_image(col, neu):
+# ---------------------------------------------------------------- Tray-Symbol
+def tray_image(color, dot=None):
     from PIL import Image, ImageDraw
-    S = 64
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.ellipse((2, 2, S - 2, S - 2), fill=col)
-    d.ellipse((15, 15, S - 15, S - 15), outline=(255, 255, 255, 255), width=6)
-    d.ellipse((27, 27, S - 27, S - 27), fill=(255, 255, 255, 255))
-    if neu:
-        d.ellipse((34, 0, 64, 30), fill=(59, 76, 202, 255), outline=(255, 255, 255, 255), width=3)
+    d.ellipse((4, 4, 60, 60), fill=color)
+    d.ellipse((17, 17, 47, 47), outline="white", width=5)
+    d.ellipse((27, 27, 37, 37), fill="white")
+    if dot:
+        d.ellipse((38, 0, 64, 26), fill=dot, outline="white", width=3)
     return im
 
 
-def tray_loop(icon):
-    t0, last = time.time(), None
-    while not STOP.wait(3):
+NAV = [("dash", "⌂", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage),
+       ("hist", "◷", "Verlauf", HistoryPage), ("log", "≡", "Protokoll", LogPage), ("sound", "♪", "Töne & Priorität", SoundPage),
+       ("set", "⚙", "Einstellungen", SettingsPage)]
+
+
+class App(ctk.CTk):
+    def __init__(self, start_hidden=False, start_mini=False):
+        ctk.set_appearance_mode("light")
+        ctk.set_default_color_theme("blue")
+        super().__init__(fg_color=C["bg"])
+        K.init_anim(self)
+        self.title("IP Monitor")
+        self.geometry("1180x760+80+40")
+        self.minsize(960, 620)
         try:
-            up, dn, tot, neu = tray_summary()
-            if (up, dn, tot, neu) != last:
-                col = (217, 58, 67, 255) if dn else ((22, 160, 90, 255) if up else (59, 76, 202, 255))
-                icon.icon = tray_image(col, neu)
-                icon.title = (f"IP Monitor – {up} von {tot} online" if tot else "IP Monitor – keine Geräte") + \
-                             (f", {neu} neu" if neu else "")
-                last = (up, dn, tot, neu)
-            while NOTIFY:
-                titel, text = NOTIFY.pop(0)
-                if time.time() - t0 > 25:
-                    icon.notify(text, titel)
+            ico = res_path("icon.ico")
+            if os.name == "nt" and os.path.exists(ico):
+                self.iconbitmap(ico)
         except Exception:
             pass
-
-
-def stop_all():
-    try:
-        save_hist()
-    except Exception:
-        pass
-    STOP.set()
-    ic, p = TRAY.get("icon"), TRAY.get("mini")
-    if ic:
-        try:
-            ic.stop()
-        except Exception:
-            pass
-    if p and p.poll() is None:              # nur das Mini-Fenster, das dieses Programm selbst gestartet hat
-        try:
-            p.terminate()
-        except Exception:
-            pass
-    if SERVER:
-        SERVER.shutdown()
-
-
-def start_tray():
-    try:
-        import pystray
-        url = f"http://{HOST}:{PORT}/"
-        menu = pystray.Menu(
-            pystray.MenuItem("Mini-Fenster öffnen", lambda i, it: open_mini(), default=True),
-            pystray.MenuItem("Große Ansicht im Browser", lambda i, it: webbrowser.open(url)),
-            pystray.MenuItem("Jetzt nach neuen Geräten suchen",
-                             lambda i, it: threading.Thread(target=scan_default, daemon=True).start()),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Beenden", lambda i, it: threading.Thread(target=stop_all, daemon=True).start()))
-        icon = pystray.Icon("ip-monitor", tray_image((59, 76, 202, 255), 0), "IP Monitor", menu)
-        TRAY["icon"] = icon
-        try:
-            icon.run_detached()
-        except NotImplementedError:
-            threading.Thread(target=icon.run, daemon=True).start()
-        threading.Thread(target=tray_loop, args=(icon,), daemon=True).start()
-        return True
-    except Exception:
-        TRAY["icon"] = None
-        return False
-
-
-# ---------------------------------------------------------------- Verlauf (Diagramme)
-VERLAUF = os.path.join(DATA_DIR, "verlauf.json")
-STAT = {}   # ip -> zuletzt online/offline, Dauer der letzten Phasen, Summen
-HIST = {"m": {}, "h": {}}                                     # ip -> {bucket: [ok, gesamt, ms_summe, ms_n]}
-TH = {k: {"m": {}, "h": {}} for k in ("pc", "router")}        # bucket -> [rx_summe, tx_summe, n]
-RANGES = {"m": (60, 60, "m", 0), "h": (24, 3600, "h", 0), "d": (7, 86400, "h", 0), "w": (5, 604800, "h", 4 * 86400)}
-WTAGE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
-
-
-def bump(d, k, vals):
-    a = d.get(k)
-    if a is None:
-        d[k] = list(vals)
-    else:
-        for i, v in enumerate(vals):
-            a[i] += v
-
-
-def rec_check(ip, up, ms):
-    t = time.time()
-    vals = [1 if up else 0, 1, ms if up and ms else 0, 1 if up and ms else 0]
-    bump(HIST["m"].setdefault(ip, {}), int(t // 60 * 60), vals)
-    bump(HIST["h"].setdefault(ip, {}), int(t // 3600 * 3600), vals)
-
-
-def rec_traffic(key, rx, tx):
-    t = time.time()
-    bump(TH[key]["m"], int(t // 60 * 60), [rx, tx, 1])
-    bump(TH[key]["h"], int(t // 3600 * 3600), [rx, tx, 1])
-
-
-def prune_hist():
-    t = time.time()
-    for ip in HIST["m"]:
-        for k in [k for k in HIST["m"][ip] if k < t - 26 * 3600]:
-            del HIST["m"][ip][k]
-    for ip in HIST["h"]:
-        for k in [k for k in HIST["h"][ip] if k < t - 36 * 86400]:
-            del HIST["h"][ip][k]
-    for key in TH:
-        for k in [k for k in TH[key]["m"] if k < t - 26 * 3600]:
-            del TH[key]["m"][k]
-        for k in [k for k in TH[key]["h"] if k < t - 36 * 86400]:
-            del TH[key]["h"][k]
-
-
-def save_hist():
-    try:
-        with LOCK:
-            prune_hist()
-            data = json.dumps({"HIST": HIST, "TH": TH, "STAT": STAT})
-        with open(VERLAUF, "w", encoding="utf-8") as f:
-            f.write(data)
-    except Exception:
-        pass
-
-
-def load_hist():
-    try:
-        with open(VERLAUF, encoding="utf-8") as f:
-            STAT.update(json.load(f).get("STAT", {}))
-    except Exception:
-        pass
-    try:
-        with open(VERLAUF, encoding="utf-8") as f:
-            d = json.load(f)
-        for g in ("m", "h"):
-            HIST[g] = {ip: {int(k): v for k, v in b.items()} for ip, b in d["HIST"][g].items()}
-            for key in TH:
-                TH[key][g] = {int(k): v for k, v in d["TH"][key][g].items()}
-    except Exception:
-        pass
-
-
-def chart_data(rng, dev):
-    n, step, src, base = RANGES.get(rng, RANGES["m"])
-    off = time.localtime().tm_gmtoff
-    cur = int((time.time() + off - base) // step)
-    idxs = list(range(cur - n + 1, cur + 1))
-
-    def agg(srcdict, width):
-        out = {}
-        for ts, v in srcdict.items():
-            i = int((ts + off - base) // step)
-            if cur - n < i <= cur:
-                acc = out.setdefault(i, [0] * width)
-                for j in range(width):
-                    acc[j] += v[j]
-        return out
-
-    with LOCK:
-        ips = list(HIST[src]) if dev == "all" else [dev]
-        tot = {}
-        for ip in ips:
-            for i, v in agg(HIST[src].get(ip, {}), 4).items():
-                acc = tot.setdefault(i, [0, 0, 0, 0])
-                for j in range(4):
-                    acc[j] += v[j]
-        tr = {key: agg(TH[key][src], 3) for key in TH}
-    labels = []
-    for i in idxs:
-        t0 = i * step + base - off
-        lt = time.localtime(t0)
-        if rng == "m":
-            labels.append(time.strftime("%H:%M", lt))
-        elif rng == "h":
-            labels.append(time.strftime("%H:00", lt))
-        elif rng == "d":
-            labels.append(WTAGE[lt.tm_wday] + " " + time.strftime("%d.%m.", lt))
+        self.gui = load_gui()
+        self.D, self.alarms, self.acked = {}, {}, set()
+        self.prev, self.prev_neu, self.first = {}, None, True
+        self.q = queue.Queue()
+        self.pages, self.cur, self.mini, self.tray, self.quitting = {}, None, None, None, False
+        self.conn_ok, self.poke = None, threading.Event()
+        self.ctrl_srv = None
+        sounds.init(DATA_DIR)
+        self.start_engine()
+        self.build_ui()
+        self.toast_w = Toast(self)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.start_tray()
+        self.start_control()
+        threading.Thread(target=self.poller, daemon=True).start()
+        self.after(100, self.pump)
+        self.after(1000, self.alarm_tick)
+        self.show("dash")
+        if self.gui["mode"] == "nas" and not self.gui["nas_url"]:
+            self.show("set")
+        if start_hidden and self.tray:
+            self.withdraw()
         else:
-            labels.append("ab " + time.strftime("%d.%m.", lt))
-    avail = [round(100 * tot[i][0] / tot[i][1], 1) if i in tot and tot[i][1] else None for i in idxs]
-    ms = [round(tot[i][2] / tot[i][3], 1) if i in tot and tot[i][3] else None for i in idxs]
-    out = {"labels": labels, "avail": avail, "ms": ms}
-    for key in TH:
-        out[key + "_rx"] = [round(tr[key][i][0] / tr[key][i][2]) if i in tr[key] and tr[key][i][2] else None for i in idxs]
-        out[key + "_tx"] = [round(tr[key][i][1] / tr[key][i][2]) if i in tr[key] and tr[key][i][2] else None for i in idxs]
-    return out
+            self.splash()
+        if start_mini:
+            self.after(900, self.open_mini)
 
-
-# ---------------------------------------------------------------- Datenverkehr
-import urllib.request
-
-TRAFFIC = {"pc": {"rx": [], "tx": [], "sum_rx": 0, "sum_tx": 0},
-           "router": {"rx": [], "tx": [], "sum_rx": 0, "sum_tx": 0, "ok": None, "ip": ""}}
-
-
-def pc_bytes():
-    try:
-        if ga.IS_WIN:
-            out = ga.run(["netstat", "-e"], 5)
-            m = re.search(r"^\s*Bytes\s+(\d+)\s+(\d+)", out, re.M)
-            return (int(m.group(1)), int(m.group(2))) if m else None
-        rx = tx = 0
-        with open("/proc/net/dev") as f:
-            for line in list(f)[2:]:
-                name, data = line.split(":", 1)
-                if name.strip() == "lo":
-                    continue
-                c = data.split()
-                rx += int(c[0])
-                tx += int(c[8])
-        return rx, tx
-    except Exception:
-        return None
-
-
-def find_gateway():
-    if cfg.get("router"):
-        return cfg["router"]
-    if ga.IS_WIN:
-        m = re.search(r"(?:Standardgateway|Default Gateway)[ .]*:\s*(\d+\.\d+\.\d+\.\d+)", ga.run(["ipconfig"], 6))
-    else:
-        m = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", ga.run(["ip", "route"], 4))
-    return m.group(1) if m else "192.168.178.1"
-
-
-def router_bytes(gw):
-    """Gesamt-Zaehler des Routers per UPnP (Fritzbox ohne Anmeldung: Port 49000)."""
-    svc = "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1"
-    body = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
-            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
-            f'<u:GetAddonInfos xmlns:u="{svc}"/></s:Body></s:Envelope>')
-    try:
-        req = urllib.request.Request(
-            f"http://{gw}:49000/igdupnp/control/WANCommonIFC1", data=body.encode(),
-            headers={"Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{svc}#GetAddonInfos"'})
-        with urllib.request.urlopen(req, timeout=2) as r:
-            x = r.read(20000).decode("utf-8", "replace")
-        def g(*names):
-            for n in names:
-                m = re.search(rf"<{n}>(\d+)</{n}>", x)
-                if m:
-                    return int(m.group(1))
-        rx = g("NewX_AVM_DE_TotalBytesReceived64", "NewTotalBytesReceived")
-        tx = g("NewX_AVM_DE_TotalBytesSent64", "NewTotalBytesSent")
-        return (rx, tx) if rx is not None and tx is not None else None
-    except Exception:
-        return None
-
-
-def traffic_loop():
-    last = {"pc": None, "router": None}
-    gw, gw_t = None, 0
-    while not STOP.is_set():
-        t = time.time()
-        if cfg.get("router"):
-            gw = cfg["router"]
-        elif gw is None or t - gw_t > 60:
-            gw, gw_t = find_gateway(), t
-        TRAFFIC["router"]["ip"] = gw
-        for key, val in (("pc", pc_bytes()), ("router", router_bytes(gw))):
-            T = TRAFFIC[key]
-            if key == "router":
-                T["ok"] = val is not None
-            if val is None:
-                last[key] = None
-                continue
-            if last[key]:
-                dt = max(0.5, t - last[key][0])
-                drx, dtx = val[0] - last[key][1], val[1] - last[key][2]
-                if drx >= 0 and dtx >= 0:
-                    T["rx"].append(round(drx / dt))
-                    T["tx"].append(round(dtx / dt))
-                    with LOCK:
-                        rec_traffic(key, drx / dt, dtx / dt)
-                    T["sum_rx"] += drx
-                    T["sum_tx"] += dtx
-                    del T["rx"][:-120], T["tx"][:-120]
-            last[key] = (t, val[0], val[1])
-        STOP.wait(3)
-
-
-HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>IP Monitor</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&family=DM+Mono:wght@400;500&display=swap">
-<style>
-:root{--ac:#3b4cca;--tx:#14202e;--mu:#4a5b70;--ok:#16a05a;--bad:#d93a43;--bd:#cbd6e3}
-*{box-sizing:border-box}body{margin:0;background:#e9eff6;color:var(--tx);font:15px 'Plus Jakarta Sans',system-ui,Segoe UI,sans-serif}
-body.vc{background-color:#e9eff6;background-image:linear-gradient(rgba(59,76,202,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(59,76,202,.07) 1px,transparent 1px);background-size:36px 36px}
-body.vb .only-c,body.vc .only-b{display:none!important}
-main{max-width:1280px;margin:0 auto;padding:24px 28px 44px;display:flex;flex-direction:column;gap:22px}
-button,input,textarea{font-family:inherit}
-.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
-.card{background:#fff;border-radius:20px;padding:22px;box-shadow:0 6px 24px rgba(20,32,46,.07)}
-h1{margin:0;font-size:27px;font-weight:800;letter-spacing:-.02em}h2{margin:0;font-size:19px;font-weight:800}
-.mu{color:var(--mu)}.mono{font-family:'DM Mono',ui-monospace,monospace}
-.pill{padding:8px 16px;border-radius:99px;font-weight:700}
-.btn{background:var(--ac);color:#fff;border:0;border-radius:12px;padding:0 24px;min-height:48px;font-size:16px;font-weight:800;cursor:pointer}
-.btn:disabled{opacity:.5;cursor:default}.btn2{background:#eef1fb;color:#2c3bb0;border:0;border-radius:12px;padding:0 16px;min-height:44px;font-size:14px;font-weight:700;cursor:pointer}
-.lnk{background:none;border:0;color:#2c3bb0;text-decoration:underline;cursor:pointer;font-size:14px;min-height:44px;padding:0 6px}
-.lnk.red{color:#a61e25}
-textarea,.in{width:100%;border:2px solid var(--bd);border-radius:14px;padding:12px 14px;font-size:16px;color:var(--tx);background:#f7f9fc}
-textarea{font-family:'DM Mono',monospace;resize:vertical}
-.step{display:flex;gap:14px}.num{flex:none;width:30px;height:30px;border-radius:50%;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800}
-.pv{min-height:44px;padding:0 18px;border-radius:99px;border:2px solid var(--bd);background:#fff;color:var(--tx);font-weight:700;font-size:15px;cursor:pointer}
-.pv[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:#fff}
-.seg{display:flex;background:#fff;border-radius:12px;padding:4px;box-shadow:0 2px 10px rgba(20,32,46,.08)}
-.seg button{border:0;background:none;border-radius:9px;padding:0 16px;min-height:40px;font-weight:700;color:var(--mu);cursor:pointer;font-size:14px}
-.seg button[aria-pressed=true]{background:var(--ac);color:#fff}
-.radar{position:relative;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle,#f3f6fb,#e4ebf5);border:2px solid var(--bd);overflow:hidden;margin:0 auto}
-.radar .rg{position:absolute;border-radius:50%;border:1.5px dashed #b5c4d8}
-.sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(59,76,202,0) 0deg,rgba(59,76,202,.28) 70deg,rgba(59,76,202,0) 72deg);animation:spin 4.5s linear infinite}
-.bl{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%}
-.bl i{position:absolute;inset:0;border-radius:50%;background:inherit;animation:blip 2.2s ease-out infinite}
-.tb{flex:1 1 320px;min-width:0;background:#f3f6fb;border-radius:14px;padding:14px 16px}.tb h3{margin:0 0 8px;font-size:15px}
-.tc{display:flex;align-items:flex-end;gap:2px;height:42px}.tc i{flex:1;border-radius:2px 2px 0 0;min-height:2px;background:var(--ac)}.tc.up i{background:#0d9488}
-.big{font-size:24px;font-weight:800}
-button.logc,button.tline{border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}button.logc:hover,.lrow:hover{outline:2px solid #c5ccf3}
-button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;width:100%}
-.lrow{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;background:#f3f6fb;border:0;border-radius:10px;padding:10px 14px;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
-.cx{display:flex;justify-content:space-between;font-size:12px;color:var(--mu);margin-top:4px}
-.lt th{text-align:left;color:var(--mu);font-weight:600;font-size:13px;padding:8px 10px;border-bottom:2px solid #e1e8f1}.lt td{padding:10px;border-bottom:1px solid #edf1f6;vertical-align:top;font-size:14px}
-.lt .sm{display:block;color:var(--mu);font-size:12px}.lt .go{color:#0a6638;font-weight:700}.lt .no{color:#9b1c24;font-weight:700}
-.nrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:10px 4px;border-top:1px solid #e3eaf3}
-.nrow:first-child{border-top:0}.nb{font-size:12px;font-weight:800;background:var(--ac);color:#fff;border-radius:99px;padding:3px 11px}.nb.old{background:#e3eaf3;color:var(--mu)}
-.nm2{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tag2{font-size:12px;font-weight:700;background:#d4f3e2;color:#0a6638;border-radius:99px;padding:4px 10px}
-@media(max-width:700px){.nrow{grid-template-columns:auto minmax(0,1fr)}.nrow>:nth-child(n+3){grid-column:1/-1}}
-.rgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px}
-.cell{display:flex;flex-direction:column;gap:2px;border:2px solid #bfe8d2;background:#fff;border-radius:12px;padding:9px 11px;cursor:pointer;position:relative;min-height:84px}
-.cell.free{background:#f3f6fb;border-color:transparent;color:var(--mu)}.cell.sel{border-color:var(--ac);background:#eef1fb}.cell.mon{background:#e9f7ef;border-color:#9ad9b8;cursor:default}
-.cell input{width:18px;height:18px;margin:0;accent-color:var(--ac)}.cell .top{display:flex;align-items:center;gap:8px}.cell .top b{font-size:17px}
-.cell .nm{font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cell .sm{font-size:11px;color:var(--mu)}
-.cell .tag{position:absolute;right:8px;top:8px;font-size:11px;font-weight:700;background:#d4f3e2;color:#0a6638;border-radius:99px;padding:2px 8px}
-.cell .dot{width:9px;height:9px;border-radius:50%;background:var(--ok);display:inline-block}.cell.free .dot{background:#b5c4d8}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
-.dev{border-top:6px solid var(--ok);display:flex;flex-direction:column;gap:11px;animation:rise .5s ease-out both}
-.dev.off{border-top-color:var(--bad)}.dev.flash{animation:ring 1.4s ease-out}
-.bdg{font-weight:800;padding:5px 14px;border-radius:99px;font-size:14px;background:#d4f3e2;color:#0a6638}.off .bdg{background:#fcd9db;color:#9b1c24}
-.sp{display:flex;align-items:flex-end;gap:3px;height:36px}.sp span{flex:1;border-radius:3px;background:var(--ok);transform-origin:bottom;animation:grow .6s ease-out}.off .sp span{background:var(--bad);opacity:.4}
-.logc{flex:1 1 230px;background:#f3f6fb;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:2px;animation:rise .4s ease-out}
-.map{position:relative;width:640px;height:470px;margin:0 auto}
-.ln{position:absolute;left:320px;top:235px;height:2px;transform-origin:0 50%;background-size:24px 2px;animation:dash 1.2s linear infinite;opacity:.7}
-.hub{position:absolute;left:284px;top:199px;width:72px;height:72px;border-radius:50%;background:#eef1fb;border:2px solid var(--ac);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:var(--ac);animation:hub 2.6s ease-out infinite}
-.nd{position:absolute;width:120px;text-align:center;cursor:pointer;background:none;border:0;padding:0;color:var(--tx)}
-.nd b{display:inline-block;width:20px;height:20px;border-radius:50%;vertical-align:top;background:var(--ok);animation:ringU 2s ease-out infinite}
-.nd.u{display:flex;flex-direction:column-reverse;align-items:center}.nd.u .mono{margin:0 0 5px!important}
-.nd.off b{background:var(--bad);animation:flick 1.1s infinite}
-.stat{background:#fff;border-radius:16px;padding:16px;box-shadow:0 6px 24px rgba(20,32,46,.07)}.stat div:first-child{font-size:28px;font-weight:800;white-space:nowrap}
-.term{background:#f3f6fb;border:1px solid var(--bd);border-radius:14px;padding:14px 16px;font:13px 'DM Mono',monospace;display:flex;flex-direction:column;gap:7px}
-.cur{display:inline-block;width:9px;height:16px;background:var(--ac);animation:blink 1s steps(1) infinite}
-.chip{font:13px 'DM Mono',monospace;color:#2c3bb0;background:#eef1fb;border:1px solid #c5ccf3;border-radius:8px;padding:4px 10px;animation:popin .25s ease-out}
-@keyframes spin{to{transform:rotate(360deg)}}@keyframes blip{0%{transform:scale(1);opacity:.9}100%{transform:scale(2.6);opacity:0}}
-@keyframes rise{from{transform:translateY(14px);opacity:0}}@keyframes grow{from{transform:scaleY(.1)}}
-@keyframes ring{0%{box-shadow:0 0 0 0 rgba(59,76,202,.5)}100%{box-shadow:0 0 0 14px rgba(59,76,202,0)}}
-@keyframes ringU{0%{box-shadow:0 0 0 0 rgba(22,160,90,.6)}100%{box-shadow:0 0 0 16px rgba(22,160,90,0)}}
-@keyframes flick{0%,100%{opacity:1}45%{opacity:.35}55%{opacity:1}70%{opacity:.55}}
-@keyframes dash{to{background-position:24px 0}}@keyframes blink{50%{opacity:0}}@keyframes popin{from{transform:scale(.5);opacity:0}}
-@keyframes hub{0%{box-shadow:0 0 0 0 rgba(59,76,202,.4)}100%{box-shadow:0 0 0 26px rgba(59,76,202,0)}}
-button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #8b97f0;outline-offset:2px}
-@media (prefers-reduced-motion:reduce){*{animation:none!important}}
-</style></head><body class="vb">
-<main>
-<div class="row"><div style="width:44px;height:44px;border-radius:14px;background:var(--ac);display:flex;align-items:center;justify-content:center"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.2"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg></div>
-<div style="flex:1;min-width:170px"><h1>IP Monitor</h1><div class="mu" id="sub">Alle Geräte auf einen Blick</div></div>
-<div class="seg" role="group" aria-label="Ansicht"><button id="vbB" aria-pressed="true" data-act="view" data-v="vb">Karten</button><button id="vbC" aria-pressed="false" data-act="view" data-v="vc">Netzkarte</button></div>
-<span class="pill" id="pUp" style="background:#d4f3e2;color:#0a6638"></span><span class="pill" id="pDn" style="background:#fcd9db;color:#9b1c24"></span>
-<label class="mu"><input type="checkbox" id="snd" checked> Ton</label>
-<button class="btn2" data-act="quit">Beenden</button></div>
-
-<section class="card" id="trf"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Datenverkehr</h2><span class="mu" style="font-size:13px" id="trfinfo"></span></div>
-<div class="row" style="align-items:stretch;gap:18px" id="trfbody"></div></section>
-
-<section class="card" id="rangecard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><div><h2>IP-Bereich <span id="rtitle" class="mono" style="font-weight:500">192.168.178.1 – .254</span></h2><div class="mu" style="font-size:13px" id="rinfo2">Noch nicht gescannt.</div></div>
-<div class="row" style="gap:8px"><label for="rpre" class="mu" style="font-size:14px">Netz</label><input id="rpre" class="in mono" style="width:150px;padding:8px 12px;font-size:14px" placeholder="192.168.178" aria-label="Netz-Präfix"><button class="btn2" id="rscan" data-act="rscan">Bereich scannen</button></div></div>
-<div class="row" style="gap:8px;margin-bottom:12px"><span id="rflt" class="row" style="gap:6px"></span>
-<button class="btn2" data-act="rsel">Alle belegten wählen</button><button class="btn2" data-act="rclr">Auswahl leeren</button>
-<button class="btn" id="rgo" data-act="rgo" style="margin-left:auto;min-height:44px;font-size:15px" disabled>Auswahl überwachen</button></div>
-<div id="rgrid" class="rgrid"><div class="mu">Scan läuft …</div></div>
-<div class="mu" style="font-size:12px;margin-top:8px">.0 (Netzadresse) und .255 (Broadcast) sind reserviert und werden nicht angezeigt. „Belegt“ = antwortet auf Ping oder steht im ARP-Cache (auch Geräte, die Ping sperren).</div></section>
-
-<section class="card" id="newcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><div><h2>Neue Geräte <span id="ncnt" class="pill" style="background:#e8ecfb;color:var(--ac)" hidden></span></h2><div class="mu" style="font-size:13px">Das Programm sucht alle 5 Minuten im Netz. Alles, was nach dem ersten Scan neu auftaucht, bleibt hier stehen, bis du es mit „Gesehen“ bestätigst.</div></div>
-<div class="row" style="gap:8px"><span id="nflt" class="row" style="gap:6px"></span><button class="btn2" data-act="nackall">Alle als bekannt markieren</button></div></div>
-<div id="nlist"></div></section>
-
-<section class="card" id="lastcard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Zuletzt online / offline</h2>
-<div class="row" style="gap:8px"><label for="lsort" class="mu" style="font-size:14px">Sortieren</label><select id="lsort" class="in" style="width:auto;padding:8px 12px;font-size:14px"><option value="status">Offline zuerst</option><option value="on">Zuletzt online</option><option value="off">Zuletzt offline</option><option value="name">Name</option></select></div></div>
-<div style="overflow-x:auto"><table class="lt" style="width:100%;min-width:940px;border-collapse:collapse"><thead><tr><th>Gerät</th><th>Status</th><th>Zuletzt online</th><th>Online-Dauer</th><th>Zuletzt offline</th><th>Offline-Dauer</th><th>Gesamt online</th><th>Gesamt offline</th></tr></thead><tbody id="lbody"></tbody></table></div>
-<div class="mu" style="font-size:13px;margin-top:8px">Dauer = aktuelle Phase, falls das Gerät gerade so ist, sonst die letzte abgeschlossene Phase. „Gesamt“ zählt ab dem ersten Start der Überwachung.</div></section>
-
-<section class="card" id="chartcard"><div class="row" style="justify-content:space-between;margin-bottom:12px"><h2>Verlauf</h2>
-<div class="row" style="gap:8px"><select id="cdev" class="in" style="width:auto;padding:8px 12px;font-size:14px" aria-label="Gerät"></select><span id="crng" class="row" style="gap:6px"></span></div></div>
-<div class="row" style="align-items:stretch;gap:18px"><div class="tb"><h3>Erreichbarkeit <span class="mu" style="font-weight:400">(% der Prüfungen mit Antwort)</span></h3><div id="ch1"></div></div>
-<div class="tb"><h3>Antwortzeit <span class="mu" style="font-weight:400">(Ø ms)</span></h3><div id="ch2"></div></div></div>
-<div class="row" style="align-items:stretch;gap:18px;margin-top:18px"><div class="tb"><h3>Internet am Router <span class="mu" style="font-weight:400">(Ø Mbit/s)</span></h3><div id="ch3"></div></div>
-<div class="tb"><h3>Dieser PC <span class="mu" style="font-weight:400">(Ø Mbit/s)</span></h3><div id="ch4"></div></div></div>
-<div class="row mu" style="gap:16px;margin-top:10px;font-size:13px"><span><b style="color:var(--ac)">▬</b> Download</span><span><b style="color:#0d9488">▬</b> Upload</span><span><b style="color:var(--ok)">▮</b> 100 %</span><span><b style="color:#e59a00">▮</b> teilweise</span><span><b style="color:var(--bad)">▮</b> überwiegend aus</span><span><b style="color:#c9d3df">▮</b> keine Daten</span></div></section>
-
-<div class="row only-b" style="align-items:stretch">
-<section class="card" style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:18px">
-<h2>Neue Geräte eintragen</h2>
-<div class="step"><span class="num">1</span><div style="flex:1"><label for="ips" style="font-weight:700;display:block;margin-bottom:8px">Welche IP-Adressen?</label>
-<textarea id="ips" rows="3" placeholder="192.168.178.20&#10;192.168.178.60-63, 10.0.0.5"></textarea>
-<div class="row" style="gap:10px"><b id="found1" class="mu" style="font-size:14px"></b><button class="lnk" data-act="example">Beispiel einfügen</button></div></div></div>
-<div class="step"><span class="num">2</span><div style="flex:1"><label for="nm" style="font-weight:700;display:block;margin-bottom:8px">Name oder Gruppe <span class="mu" style="font-weight:400">(optional, bei einer einzelnen IP)</span></label><input id="nm" class="in" placeholder="z. B. Drucker Büro"></div></div>
-<div class="step"><span class="num">3</span><div style="flex:1"><div style="font-weight:700;margin-bottom:8px">Wie oft prüfen?</div><div class="row" id="ivs" style="gap:8px"></div></div></div>
-<button class="btn" id="add1" data-act="add" style="align-self:flex-start">Überwachung starten</button>
-</section>
-<section class="card" style="flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:12px"><h2>Radar</h2><div class="radar" id="radar"></div><div class="mu" style="text-align:center;font-size:14px" id="rinfo"></div></section>
-</div>
-
-<section class="card only-c" style="display:flex;flex-direction:column;gap:12px">
-<div class="row"><label for="cmd" class="mono" style="color:var(--ac);font-weight:500">&gt; eintragen</label>
-<input id="cmd" class="in" style="flex:1 1 340px;width:auto;font-family:'DM Mono',monospace" placeholder="192.168.178.20, 192.168.178.60-63, 10.0.0.5">
-<input id="nmc" class="in" style="flex:0 1 200px;width:auto" placeholder="Name (bei 1 IP)">
-<button class="btn2" data-act="scan">Netz scannen</button><button class="btn" id="add2" data-act="add">Eintragen</button></div>
-<div class="row" style="gap:8px;min-height:30px" id="chips"></div>
-</section>
-
-<div class="grid only-b" id="cards"></div>
-<section class="card only-b"><h2 style="margin-bottom:12px">Protokoll</h2><div class="row" style="align-items:stretch" id="logB"></div>
-<div class="row" style="margin-top:12px"><button class="btn2" data-act="openlog" data-ip="">Gesamtes Protokoll öffnen</button><a class="lnk" href="/api/log.csv">als CSV laden</a><button class="lnk red" data-act="clear">Protokoll leeren</button><span class="mu" style="font-size:13px" id="pf"></span></div></section>
-
-<div class="row only-c" style="align-items:flex-start">
-<section class="card" style="flex:999 1 680px;min-width:0;overflow-x:auto"><div class="map" id="map"></div></section>
-<div style="flex:1 1 330px;min-width:0;display:flex;flex-direction:column;gap:16px">
-<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px" id="stats"></div>
-<div class="row" style="gap:8px"><span class="mu">Prüfung alle</span><span id="ivc" class="row" style="gap:6px"></span></div>
-<section class="term" id="term"></section>
-<div class="row"><button class="btn2" data-act="openlog" data-ip="">Gesamtes Protokoll öffnen</button><a class="lnk" href="/api/log.csv">CSV</a><button class="lnk red" data-act="clear">leeren</button></div></div>
-</div>
-
-<div id="extra"></div>
-</main>
-<div id="lv" data-act="lvbg" style="display:none;position:fixed;inset:0;background:rgba(20,32,46,.55);z-index:50;align-items:flex-start;justify-content:center;padding:28px 14px;overflow:auto">
-<div class="card" role="dialog" aria-modal="true" aria-label="Protokoll" style="width:min(1040px,100%);display:flex;flex-direction:column;gap:14px">
-<div class="row" style="justify-content:space-between"><h2>Protokoll</h2><button class="btn2" data-act="lvclose">Schließen</button></div>
-<div class="row" style="gap:10px"><select id="lvdev" class="in" style="width:auto;padding:9px 12px;font-size:14px" aria-label="Gerät"></select>
-<select id="lvev" class="in" style="width:auto;padding:9px 12px;font-size:14px" aria-label="Ereignis"><option value="">Alle Ereignisse</option><option>EIN</option><option>AUS</option><option>NEU</option></select>
-<input id="lvq" class="in" style="flex:1 1 200px;width:auto;padding:9px 12px;font-size:14px" placeholder="Suchen (Name, IP, Datum, Hinweis)">
-<a class="lnk" href="/api/log.csv">CSV</a><button class="lnk red" data-act="clear">leeren</button></div>
-<div class="mu" id="lvcount" style="font-size:13px"></div><div id="lvlist" style="display:flex;flex-direction:column;gap:6px"></div></div></div>
-<script>
-const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let S=null,prev={},TEXT='',NAME='';
-async function post(u,b){const r=await fetch(u,{method:'POST',body:JSON.stringify(b||{})});const j=await r.json();if(j.fehler)alert(j.fehler);return j}
-function setView(v){document.body.className=v;$('#vbB').setAttribute('aria-pressed',v==='vb');$('#vbC').setAttribute('aria-pressed',v==='vc');try{localStorage.setItem('ipm_view',v)}catch(e){}}
-try{setView(localStorage.getItem('ipm_view')||'vb')}catch(e){}
-function parse(t){const have=new Set((S?S.devices:[]).map(d=>d.ip)),out=[],ok=o=>o.every(x=>x>=0&&x<=255);
- (t||'').split(/[\s,;]+/).filter(Boolean).forEach(tok=>{let m=tok.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)-(\d+)$/);
-  if(m){const a=[+m[1],+m[2],+m[3]];for(let i=+m[4];i<=Math.min(+m[5],+m[4]+255);i++)if(ok([...a,i]))out.push(a.join('.')+'.'+i);return}
-  m=tok.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);if(m&&ok(m.slice(1).map(Number)))out.push(tok)});
- return [...new Set(out)].filter(ip=>!have.has(ip))}
-function typed(src){TEXT=src.value;if(src.id==='ips')$('#cmd').value=TEXT;else $('#ips').value=TEXT;refreshEntry()}
-function refreshEntry(){const n=parse(TEXT).length;
- $('#found1').textContent=n?n+(n===1?' neue Adresse erkannt':' neue Adressen erkannt'):'Noch keine neue Adresse erkannt';$('#found1').style.color=n?'#0a6638':'';
- $('#add1').disabled=!n;$('#add2').disabled=!n;$('#add1').textContent=n?'Überwachung starten ('+n+')':'Überwachung starten';$('#add2').textContent=n?n+' eintragen':'Eintragen';
- $('#chips').innerHTML=n?parse(TEXT).slice(0,40).map(ip=>'<span class="chip">'+esc(ip)+'</span>').join('')+(n>40?'<span class="mu">+'+(n-40)+' weitere</span>':''):'<span class="mu" style="font-size:14px">Mehrere IPs mit Komma, Leerzeichen oder als Bereich (10-30). Enter trägt sie ein.</span>'}
-$('#ips').oninput=e=>typed(e.target);$('#cmd').oninput=e=>typed(e.target);
-$('#nm').oninput=e=>{NAME=e.target.value;$('#nmc').value=NAME};$('#nmc').oninput=e=>{NAME=e.target.value;$('#nm').value=NAME};
-$('#cmd').onkeydown=e=>{if(e.key==='Enter')doAdd()};
-async function doAdd(){if(!parse(TEXT).length)return;await post('/api/add',{ip:TEXT,name:NAME});TEXT='';NAME='';['#ips','#cmd','#nm','#nmc'].forEach(s=>$(s).value='');refreshEntry();load()}
-function beep(up){if(!$('#snd').checked)return;try{const a=new AudioContext(),o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=up?880:300;g.gain.value=.15;o.start();o.stop(a.currentTime+.35)}catch(e){}}
-function ivBtns(cls){return [5,10,30,60,300].map(v=>`<button class="pv" aria-pressed="${S.interval===v}" data-act="iv" data-v="${v}">${v<60?v+' Sek.':v/60+' Min.'}</button>`).join('')}
-function render(){
- const D=S.devices,up=D.filter(d=>d.status==='EIN').length,dn=D.filter(d=>d.status==='AUS').length;
- $('#pUp').textContent=up+' erreichbar';$('#pDn').textContent=dn+' nicht erreichbar';document.title=(dn?'('+dn+' AUS) ':'')+'IP Monitor';
- D.forEach(d=>{if(prev[d.ip]&&d.status&&prev[d.ip]!==d.status)beep(d.status==='EIN');prev[d.ip]=d.status});
- $('#ivs').innerHTML=ivBtns();$('#ivc').innerHTML=ivBtns();$('#rinfo').textContent='Prüfung alle '+S.interval+' Sek.';
- $('#radar').innerHTML='<div class="rg" style="inset:56px"></div><div class="rg" style="inset:104px"></div><div class="sweep"></div>'+D.slice(0,14).map((d,i)=>{const a=i*137.5*Math.PI/180,r=40+(i*37%85),c=d.status==='AUS'?'#d93a43':'#16a05a';
-  return `<span class="bl" style="left:${Math.round(140+r*Math.cos(a))}px;top:${Math.round(140+r*Math.sin(a))}px;background:${c}">${d.status==='AUS'?'':'<i></i>'}</span>`}).join('');
- $('#cards').innerHTML=D.length?D.map(d=>{const off=d.status==='AUS',h=(d.hist||[]).map(v=>`<span style="height:${off?4:6+Math.min(30,v*2)}px"></span>`).join('');
-  return `<article class="card dev ${off?'off':''}"><div class="row" style="justify-content:space-between"><span class="bdg">${d.status||'…'}</span><button class="lnk red" data-act="del" data-ip="${esc(d.ip)}" aria-label="Entfernen">×</button></div>
-  <div><div style="font-weight:800;font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</div><div class="mono mu" style="font-size:14px">${esc(d.ip)}</div></div>
-  <div class="sp">${h}</div><div class="row mu" style="justify-content:space-between;font-size:14px"><span>${esc(d.dauer)}</span><span>${d.ms!=null?d.ms+' ms':'—'}</span><span>${d.verf!=null?d.verf+' %':'—'}</span></div>
-  <div class="row" style="gap:2px"><button class="lnk" data-act="info" data-ip="${esc(d.ip)}">auslesen</button><button class="lnk" data-act="chart" data-ip="${esc(d.ip)}">Verlauf</button><button class="lnk" data-act="ren" data-ip="${esc(d.ip)}" data-n="${esc(d.name)}">umbenennen</button></div></article>`}).join(''):'<div class="card mu">Noch keine IP – oben eintragen oder im Netz scannen.</div>';
- const logRow=l=>`<button class="logc" data-act="openlog" data-ip="${esc(l[1])}"><div class="row" style="gap:8px"><b style="color:${evc(l[3])}">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span></div><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`;
- $('#logB').innerHTML=S.log.slice(0,8).map(logRow).join('')||'<span class="mu">Noch keine Ereignisse.</span>';$('#pf').textContent='gespeichert in '+S.pfad;
- // Netzkarte
- const M=D.slice(0,14),n=M.length;let ln='',nd='';
- M.forEach((d,i)=>{const t=2*Math.PI*i/Math.max(n,1)-Math.PI/2,x=320+235*Math.cos(t),y=235+160*Math.sin(t),len=Math.round(Math.hypot(x-320,y-235)-34),deg=(Math.atan2(y-235,x-320)*180/Math.PI).toFixed(1),c=d.status==='AUS'?'#d93a43':'#16a05a';
-  ln+=`<div class="ln" style="width:${len}px;transform:rotate(${deg}deg);background-image:linear-gradient(90deg,${c} 50%,transparent 50%)"></div>`;
-  const ab=y<215;nd+=`<button class="nd ${d.status==='AUS'?'off':''}${ab?' u':''}" style="left:${Math.round(x-60)}px;${ab?'bottom:'+Math.round(470-(y+10)):'top:'+Math.round(y-10)}px" data-act="info" data-ip="${esc(d.ip)}" aria-label="${esc(d.ip)} auslesen"><b></b><div class="mono" style="font-size:12px;margin-top:5px">${esc(d.ip)}</div><div class="mu" style="font-size:12px">${esc(d.name||d.auto||'')}</div></button>`});
- $('#map').innerHTML=ln+'<div class="hub">Router</div>'+nd+(D.length>14?`<div class="mu" style="position:absolute;right:0;bottom:0;font-size:13px">+${D.length-14} weitere (siehe Karten)</div>`:'');
- const ms=D.filter(d=>d.ms!=null),avg=ms.length?Math.round(ms.reduce((a,d)=>a+d.ms,0)/ms.length):0,vs=D.filter(d=>d.verf!=null),av=vs.length?(vs.reduce((a,d)=>a+d.verf,0)/vs.length).toFixed(1):'0.0';
- $('#stats').innerHTML=[[up,'EIN','#0a6638'],[dn,'AUS','#9b1c24'],[avg+' ms','Ø Antwortzeit',''],[av+' %','Verfügbarkeit','']].map(s=>`<div class="stat"><div style="color:${s[2]}">${s[0]}</div><div class="mu" style="font-size:13px;font-weight:400">${s[1]}</div></div>`).join('');
- $('#term').innerHTML='<div class="mu">protokoll.csv</div>'+S.log.slice(0,7).map(l=>`<button class="tline" data-act="openlog" data-ip="${esc(l[1])}"><span class="mu">${esc(l[0].slice(11))}</span><b style="color:${evc(l[3])}">${esc(l[3])}</b><span>${esc(l[2]||l[1])}</span><span class="mu">${esc(l[4])}</span></button>`).join('')+'<div class="row" style="gap:6px"><span style="color:var(--ac)">$</span><span class="cur"></span></div>'}
-function mb(v){const m=v*8/1e6;return (m>=100?m.toFixed(0):m>=10?m.toFixed(1):m.toFixed(2))+' Mbit/s'}
-function vol(b){return b>=1e9?(b/1e9).toFixed(2)+' GB':(b/1e6).toFixed(1)+' MB'}
-function bars(a,cls){const w=a.slice(-40),mx=Math.max(1,...w);return '<div class="tc '+cls+'">'+w.map(v=>`<i style="height:${Math.max(2,Math.round(40*v/mx))}px"></i>`).join('')+'</div>'}
-function trafficBox(title,T,note){const n=T.rx.length;if(!n)return `<div class="tb"><h3>${title}</h3><div class="mu">${note}</div></div>`;
- return `<div class="tb"><h3>${title}</h3><div class="row" style="gap:22px;align-items:flex-start"><div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▼ Download</div><div class="big" style="color:var(--ac)">${mb(T.rx[n-1])}</div>${bars(T.rx,'')}<div class="mu" style="font-size:12px">seit Start: ${vol(T.sum_rx)}</div></div>
- <div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▲ Upload</div><div class="big" style="color:#0d9488">${mb(T.tx[n-1])}</div>${bars(T.tx,'up')}<div class="mu" style="font-size:12px">seit Start: ${vol(T.sum_tx)}</div></div></div></div>`}
-async function loadTraffic(){try{const T=await (await fetch('/api/traffic')).json();
- $('#trfbody').innerHTML=trafficBox('Dieser PC',T.pc,'Wird gemessen …')+trafficBox('Internet (Router '+esc(T.router.ip)+')',T.router,T.router.ok===false?'Router liefert keine Zähler (UPnP aus oder anderer Hersteller).':'Wird gemessen …');
- $('#trfinfo').innerHTML='alle 3 Sek. · <a class="lnk" data-act="router">Router-IP ändern</a> · <a class="lnk" href="/api/export.json">Alles exportieren (JSON)</a>'}catch(e){}}
-
-let CR='m',CD='all',LOGALL=[];
-const RN={m:'Minuten',h:'Stunden',d:'Tag',w:'Woche'};
-function colA(v){return v==null?'#c9d3df':v>=99.5?'#16a05a':v>=50?'#e59a00':'#d93a43'}
-function bars(vals,labels,fmt,colf,max){const W=600,H=130,n=vals.length,bw=W/n,mx=max||Math.max(1,...vals.map(v=>v||0));
- return '<svg viewBox="0 0 600 130" width="100%" height="130" preserveAspectRatio="none" role="img" aria-label="Balkendiagramm">'+vals.map((v,i)=>{const h=v==null?4:Math.max(3,H*v/mx);
-  return `<rect x="${(i*bw+1).toFixed(1)}" y="${(H-h).toFixed(1)}" width="${Math.max(1,bw-2).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${colf(v)}"><title>${esc(labels[i])}: ${v==null?'keine Daten':fmt(v)}</title></rect>`}).join('')+'</svg>'+axis(labels)}
-function axis(l){const n=l.length;return `<div class="cx"><span>${esc(l[0])}</span><span>${esc(l[Math.floor(n/2)])}</span><span>${esc(l[n-1])}</span></div>`}
-function lines(rx,tx,labels){const W=600,H=130,n=rx.length,all=[...rx,...tx].filter(v=>v!=null),mx=Math.max(1,...all);
- const path=a=>{let d='',pen=false;a.forEach((v,i)=>{if(v==null){pen=false;return}const x=(i+.5)*W/n,y=H-3-(H-8)*v/mx;d+=(pen?'L':'M')+x.toFixed(1)+' '+y.toFixed(1);pen=true});return d};
- const hov=rx.map((v,i)=>`<rect x="${(i*W/n).toFixed(1)}" y="0" width="${(W/n).toFixed(1)}" height="${H}" fill="transparent"><title>${esc(labels[i])}: ▼ ${rx[i]==null?'–':mb(rx[i])}  ▲ ${tx[i]==null?'–':mb(tx[i])}</title></rect>`).join('');
- if(!all.length)return '<div class="mu" style="padding:30px 0;text-align:center">Noch keine Messwerte im Zeitraum.</div>';
- return `<svg viewBox="0 0 600 130" width="100%" height="130" preserveAspectRatio="none" role="img" aria-label="Liniendiagramm"><path d="${path(rx)}" fill="none" stroke="#3b4cca" stroke-width="2.4" vector-effect="non-scaling-stroke"/><path d="${path(tx)}" fill="none" stroke="#0d9488" stroke-width="2.4" vector-effect="non-scaling-stroke"/>${hov}</svg>`+axis(labels)+`<div class="mu" style="font-size:12px">Spitze: ${mb(mx)}</div>`}
-async function loadChart(){try{const j=await (await fetch('/api/chart?range='+CR+'&dev='+encodeURIComponent(CD))).json();
- $('#ch1').innerHTML=bars(j.avail,j.labels,v=>v+' %',colA,100);
- $('#ch2').innerHTML=bars(j.ms,j.labels,v=>v+' ms',v=>v==null?'#c9d3df':'#3b4cca');
- $('#ch3').innerHTML=lines(j.router_rx,j.router_tx,j.labels);$('#ch4').innerHTML=lines(j.pc_rx,j.pc_tx,j.labels)}catch(e){}}
-function chartCtl(){$('#crng').innerHTML=Object.keys(RN).map(k=>`<button class="pv" style="min-height:40px;padding:0 14px" aria-pressed="${CR===k}" data-act="range" data-v="${k}">${RN[k]}</button>`).join('');
- const sel=$('#cdev'),want='<option value="all">Alle Geräte</option>'+(S?S.devices:[]).map(d=>`<option value="${esc(d.ip)}">${esc(d.name||d.auto||d.ip)} (${esc(d.ip)})</option>`).join('');
- if(sel.dataset.k!==want){sel.innerHTML=want;sel.dataset.k=want}sel.value=CD}
-$('#cdev').onchange=e=>{CD=e.target.value;loadChart()};
-function renderLog(){const dv=$('#lvdev').value,ev=$('#lvev').value,q=$('#lvq').value.toLowerCase();
- const rows=LOGALL.filter(l=>(!dv||l[1]===dv)&&(!ev||l[3]===ev)&&(!q||l.join(' ').toLowerCase().includes(q)));
- $('#lvcount').textContent=rows.length+' von '+LOGALL.length+' Einträgen – Klick auf einen Eintrag öffnet das Gerät';
- $('#lvlist').innerHTML=rows.slice(0,500).map(l=>`<button class="lrow" data-act="logrow" data-ip="${esc(l[1])}"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${evc(l[3])};min-width:34px">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span><span class="mono mu" style="font-size:13px">${esc(l[1])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`).join('')||'<div class="mu">Keine Einträge.</div>'+(rows.length>500?'':'')}
-async function openLog(ip){LOGALL=(await (await fetch('/api/log')).json()).log;
- $('#lvdev').innerHTML='<option value="">Alle Geräte</option>'+[...new Set(LOGALL.map(l=>l[1]))].map(i=>`<option value="${esc(i)}">${esc(i)}</option>`).join('');
- $('#lvdev').value=ip||'';$('#lvev').value='';$('#lvq').value='';renderLog();$('#lv').style.display='flex'}
-['#lvdev','#lvev'].forEach(i=>$(i).onchange=renderLog);$('#lvq').oninput=renderLog;
-document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#lv').style.display='none'});
-
-function fd(sec){sec=Math.max(0,Math.floor(sec));const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60),x=sec%60;return d?d+' d '+h+' Std':h?h+' Std '+m+' Min':m?m+' Min '+x+' s':x+' s'}
-function ft(ts){return new Date(ts*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
-function ago(ts){return 'vor '+fd(Date.now()/1000-ts)}
-function renderLast(){if(!S)return;const now=Date.now()/1000,mode=$('#lsort').value;
- const rows=S.devices.map(d=>{const st=d.stat||{},up=d.status==='EIN',dn=d.status==='AUS',cur=d.since?now-d.since:0;
-  return {d,name:(d.name||d.auto||d.ip),on:up?now:(st.on_ts||0),off:dn?now:(st.off_ts||0),rank:dn?0:up?1:2,
-   cOn:up?'<span class="go">jetzt online</span>':st.on_ts?ft(st.on_ts)+'<span class="sm">'+ago(st.on_ts)+'</span>':'<span class="mu">noch nie gesehen</span>',
-   dOn:up?'<b>'+fd(cur)+'</b><span class="sm">läuft</span>':st.on_dur?fd(st.on_dur)+'<span class="sm">letzte Phase</span>':'–',
-   cOff:dn?'<span class="no">jetzt offline</span>':st.off_ts?ft(st.off_ts)+'<span class="sm">'+ago(st.off_ts)+'</span>':'<span class="mu">noch nie</span>',
-   dOff:dn?'<b>'+fd(cur)+'</b><span class="sm">läuft</span>':st.off_dur?fd(st.off_dur)+'<span class="sm">letzte Phase</span>':'–',
-   tOn:fd(st.tot_on||0),tOff:fd(st.tot_off||0)}});
- rows.sort((a,b)=>mode==='name'?a.name.localeCompare(b.name):mode==='on'?b.on-a.on:mode==='off'?b.off-a.off:a.rank-b.rank||a.name.localeCompare(b.name));
- $('#lbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.name)}</b><span class="sm mono">${esc(r.d.ip)}</span></td><td><span class="${r.d.status==='AUS'?'no':'go'}">${r.d.status||'…'}</span></td><td>${r.cOn}</td><td>${r.dOn}</td><td>${r.cOff}</td><td>${r.dOff}</td><td>${r.tOn}</td><td>${r.tOff}</td></tr>`).join('')||'<tr><td colspan="8" class="mu">Noch keine Geräte.</td></tr>'}
-$('#lsort').onchange=renderLast;
-
-let R=null,RSEL=new Set(),RF='all',RBUSY=false;
-async function rscan(){if(RBUSY)return;RBUSY=true;$('#rscan').disabled=true;$('#rscan').textContent='Scan läuft …';$('#rgrid').innerHTML='<div class="mu">Scan läuft, einen Moment …</div>';
- try{const j=await (await fetch('/api/range?prefix='+encodeURIComponent($('#rpre').value.trim()))).json();
-  if(j.fehler){$('#rgrid').innerHTML='<div style="color:#9b1c24">'+esc(j.fehler)+'</div>'}else{R=j;$('#rpre').value=j.prefix;RSEL=new Set();renderRange()}}catch(e){$('#rgrid').innerHTML='<div style="color:#9b1c24">Scan fehlgeschlagen.</div>'}
- RBUSY=false;$('#rscan').disabled=false;$('#rscan').textContent='Bereich scannen'}
-function renderRange(){if(!R)return;const mon=new Set((S?S.devices:[]).map(d=>d.ip)),H=R.hosts;
- $('#rtitle').textContent=R.prefix+'.1 – .254';$('#rinfo2').textContent=R.belegt+' von 254 Adressen belegt · gescannt '+R.zeit.slice(11)+' ('+R.dauer+' s)';
- const nb=H.filter(h=>h.belegt).length,nf=254-nb;
- $('#rflt').innerHTML=[['all','Alle (254)'],['b','Belegt ('+nb+')'],['f','Frei ('+nf+')']].map(x=>`<button class="pv" style="min-height:38px;padding:0 14px;font-size:14px" aria-pressed="${RF===x[0]}" data-act="rf" data-v="${x[0]}">${x[1]}</button>`).join('');
- const rows=H.filter(h=>RF==='all'||(RF==='b'?h.belegt:!h.belegt));
- $('#rgrid').innerHTML=rows.map(h=>{const m=mon.has(h.ip),sel=RSEL.has(h.ip);
-  return `<label class="cell ${h.belegt?'':'free'} ${sel&&!m?'sel':''} ${m?'mon':''}"><span class="top"><input type="checkbox" ${m||sel?'checked':''} ${m?'disabled':''} data-act="rpick" data-ip="${h.ip}" aria-label="${h.ip} auswählen"><b>.${h.n}</b><i class="dot" aria-hidden="true"></i></span>
-  <span class="mono sm">${h.ip}</span><span class="nm">${h.belegt?esc(h.name||'(ohne Namen)'):'frei'}</span><span class="mono sm">${esc(h.mac||'')}${h.belegt&&!h.ping?' · kein Ping':''}</span>${m?'<span class="tag">überwacht</span>':''}</label>`}).join('')||'<div class="mu">Keine Einträge.</div>';
- const n=RSEL.size;$('#rgo').disabled=!n;$('#rgo').textContent=n?'Auswahl überwachen ('+n+')':'Auswahl überwachen'}
-async function rgo(){if(!R||!RSEL.size)return;const items=[...RSEL].map(ip=>{const h=R.hosts.find(x=>x.ip===ip);return {ip,name:(h&&h.belegt&&h.name&&h.name!=='Dieser PC')?h.name:(h&&h.name==='Dieser PC'?'Dieser PC':'')}});
- await post('/api/add',{items});RSEL=new Set();await load();renderRange()}
-const evc=e=>e==='EIN'?'#0a6638':e==='NEU'?'#3b4cca':'#9b1c24';
-let NL=[],NF='n';
-async function loadNeu(){try{NL=(await (await fetch('/api/neu')).json()).liste;renderNeu()}catch(e){}}
-function renderNeu(){const nn=NL.filter(x=>x.neu).length,c=$('#ncnt');c.hidden=!nn;c.textContent=nn+' neu';
- $('#nflt').innerHTML=[['n','Neu ('+nn+')'],['a','Alle erkannten ('+NL.length+')']].map(x=>`<button class="pv" style="min-height:38px;padding:0 14px;font-size:14px" aria-pressed="${NF===x[0]}" data-act="nf" data-v="${x[0]}">${x[1]}</button>`).join('');
- const rows=NL.filter(x=>NF==='a'||x.neu);
- $('#nlist').innerHTML=rows.map(x=>`<div class="nrow"><span class="nb ${x.neu?'':'old'}">${x.neu?'NEU':'bekannt'}</span><div style="min-width:0"><div class="nm2">${esc(x.name||'(ohne Namen)')}</div><div class="mono mu" style="font-size:12px">${esc(x.ip)}${x.mac?' · '+esc(x.mac):''}</div></div><div class="mu" style="font-size:13px">${x.erst?'beim Erstscan':'entdeckt '+esc(x.zeit)}</div><div class="row" style="gap:6px;justify-content:flex-end">${x.ueberwacht?'<span class="tag2">überwacht</span>':`<button class="btn2" data-act="nwatch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}">Überwachen</button>`}${x.neu?`<button class="btn2" data-act="nack" data-k="${esc(x.key)}">Gesehen</button>`:''}</div></div>`).join('')||'<div class="mu">'+(NF==='n'?'Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.':'Noch nichts erkannt.')+'</div>'}
-async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl();renderLast();renderRange();loadNeu()}catch(e){}}
-function kv(o){return Object.entries(o||{}).map(([k,v])=>'<span class="mu">'+esc(k)+':</span> '+esc(v)).join('<br>')}
-async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+' aus …</div>';$('#extra').scrollIntoView({behavior:'smooth'});
- const d=await (await fetch('/api/scan?ip='+ip)).json();if(d.fehler){$('#extra').innerHTML='<div class="card" style="color:#9b1c24">'+esc(d.fehler)+'</div>';return}
- const r=(k,v)=>v?`<tr><td class="mu" style="width:190px;padding:5px 8px">${k}</td><td style="padding:5px 8px">${v}</td></tr>`:'';
- $('#extra').innerHTML=`<div class="card"><div class="row"><h2>${esc(d.ip)}</h2><button class="lnk" style="margin-left:auto" data-act="closex">schließen</button></div><table style="width:100%;border-collapse:collapse">
- ${r('Status',d.erreichbar?'erreichbar':'keine Ping-Antwort')}${r('Hostname',esc(d.hostname||''))}${r('MAC / Hersteller',esc((d.mac||'')+' '+(d.hersteller||'')))}${r('Betriebssystem-Tipp',esc((d.os_tipp||'')+(d.ttl?' (TTL '+d.ttl+')':'')))}
- ${r('Geräte-Tipp','<b>'+esc((d.typ_tipp||[]).join(', '))+'</b>')}${r('Erkannter Name','<b>'+esc(d.auto_name||'')+'</b>')}${r('Webserver',esc((d.server||[]).join(' | ')))}${r('mDNS',esc((d.mdns||[]).join(', ')))}${r('NetBIOS',esc((d.netbios||[]).join(', ')))}
- ${r('SNMP',kv(d.snmp))}${(d.upnp||[]).map(u=>r('UPnP',kv(u))).join('')}
- ${d.ports.map(p=>r('Port '+p.port+' <span class="mu">'+esc(p.dienst)+'</span>',esc(p.titel||'')+(p.zertifikat&&p.zertifikat.subject?' <span class="mu">'+esc(p.zertifikat.subject)+'</span>':''))).join('')}</table></div>`}
-async function sweep(){const net=(TEXT.trim().split(/[\s,;]+/)[0]||'').includes('/')?TEXT.trim().split(/[\s,;]+/)[0]:'192.168.178.0/24';
- $('#extra').innerHTML='<div class="card">Durchsuche '+esc(net)+' …</div>';const j=await (await fetch('/api/sweep?net='+encodeURIComponent(net))).json();
- if(j.fehler){$('#extra').innerHTML='<div class="card" style="color:#9b1c24">'+esc(j.fehler)+'</div>';return}
- $('#extra').innerHTML=`<div class="card"><div class="row"><h2>${j.geraete.length} Geräte gefunden</h2><button class="btn2" data-act="addfound">Alle überwachen</button><button class="lnk" style="margin-left:auto" data-act="closex">schließen</button></div>
- <table style="width:100%">${j.geraete.map(g=>`<tr><td class="mono" style="padding:5px 8px">${esc(g.ip)}</td><td>${esc(g.hostname||'')}</td><td class="mu mono">${esc(g.mac||'')}</td></tr>`).join('')}</table></div>`;window._f=j.geraete}
-document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act,ip=b.dataset.ip;
- if(a==='view')setView(b.dataset.v);else if(a==='add')doAdd();else if(a==='example'){TEXT='192.168.178.60-63, 10.0.0.5';$('#ips').value=TEXT;$('#cmd').value=TEXT;refreshEntry()}
- else if(a==='scan')sweep();else if(a==='iv'){await post('/api/interval',{sec:+b.dataset.v});load()}
- else if(a==='del'){await post('/api/remove',{ip});load()}else if(a==='info')info(ip);else if(a==='closex')$('#extra').innerHTML='';
- else if(a==='ren'){const v=prompt('Name für '+ip,b.dataset.n);if(v!==null){await post('/api/rename',{ip,name:v});load()}}
- else if(a==='clear'){if(confirm('Protokoll wirklich leeren?')){await post('/api/clearlog');load()}}
- else if(a==='addfound'){await post('/api/add',{ip:(window._f||[]).map(g=>g.ip).join(' '),name:''});$('#extra').innerHTML='';load()}
- else if(a==='nf'){NF=b.dataset.v;renderNeu()}
- else if(a==='nwatch'){await post('/api/add',{ip:ip,name:b.dataset.name});await load()}
- else if(a==='nack'){await post('/api/neu/ack',{key:b.dataset.k});loadNeu()}
- else if(a==='nackall'){await post('/api/neu/ack',{all:true});loadNeu()}
- else if(a==='rscan')rscan();else if(a==='rf'){RF=b.dataset.v;renderRange()}
- else if(a==='rsel'){if(R){R.hosts.filter(h=>h.belegt&&!(S&&S.devices.some(d=>d.ip===h.ip))).forEach(h=>RSEL.add(h.ip));renderRange()}}
- else if(a==='rclr'){RSEL=new Set();renderRange()}else if(a==='rgo')rgo()
- else if(a==='rpick'){e.stopPropagation();if(b.checked)RSEL.add(ip);else RSEL.delete(ip);renderRange()}
- else if(a==='range'){CR=b.dataset.v;chartCtl();loadChart()}
- else if(a==='chart'){CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}
- else if(a==='openlog')openLog(ip);else if(a==='lvclose')$('#lv').style.display='none';
- else if(a==='lvbg'){if(e.target.id==='lv')$('#lv').style.display='none'}
- else if(a==='logrow'){$('#lv').style.display='none';CD=ip;chartCtl();loadChart();info(ip)}
- else if(a==='router'){const v=prompt('IP des Routers (leer = automatisch erkennen):','');if(v!==null){await post('/api/router',{ip:v});}}
- else if(a==='quit'){await fetch('/api/shutdown',{method:'POST'});document.body.innerHTML='<p style="padding:30px">Programm beendet.</p>'}});
-load();setInterval(load,3000);setTimeout(rscan,800);loadTraffic();setInterval(loadTraffic,3000);loadChart();setInterval(loadChart,15000);
-</script></body></html>
-"""
-
-
-MINI_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><title>IP Monitor Mini</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
-<style>
-:root{--ac:#3b4cca;--tx:#14202e;--mu:#4a5b70;--ok:#16a05a;--bad:#d93a43;--bd:#cbd6e3}
-*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:#e9eff6;color:var(--tx);font:14px 'Plus Jakarta Sans',system-ui,Segoe UI,sans-serif;display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:10px;padding:12px 14px;background:#fff;box-shadow:0 2px 10px rgba(20,32,46,.07)}
-.lg{width:34px;height:34px;border-radius:11px;background:var(--ac);display:flex;align-items:center;justify-content:center;flex:none}
-header b{font-size:16px;font-weight:800}.mu{color:var(--mu)}
-.btn{border:0;border-radius:10px;background:#e8ecfb;color:var(--ac);font:700 13px inherit;font-family:inherit;padding:0 12px;min-height:40px;cursor:pointer}
-.btn:hover{background:#dbe1f9}.btn:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
-.btn.p{background:var(--ac);color:#fff}
-main{flex:1;overflow:auto;padding:12px 12px 4px}
-h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);margin:6px 4px 8px;font-weight:800;display:flex;align-items:center;gap:8px}
-.row{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:9px 12px;margin-bottom:6px;min-height:46px}
-.row.off{background:#fdeced}.dot{width:11px;height:11px;border-radius:50%;background:var(--ok);flex:none;position:relative}
-.dot.off{background:var(--bad)}.dot.na{background:#b5c4d8}
-.dot:not(.off):not(.na)::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--ok);animation:p 2s ease-out infinite}
-@keyframes p{from{transform:scale(1);opacity:.55}to{transform:scale(2.6);opacity:0}}
-@media (prefers-reduced-motion:reduce){.dot::after{animation:none!important}}
-.nm{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ip{font:12px Consolas,monospace;color:var(--mu)}
-.fl{flex:1;min-width:0}.rt{text-align:right;font-size:12px;color:var(--mu);white-space:nowrap}
-.bad{font-size:11px;font-weight:800;background:#e8ecfb;color:var(--ac);border-radius:99px;padding:2px 9px}
-.cnt{font-size:11px;font-weight:800;background:var(--ac);color:#fff;border-radius:99px;padding:2px 8px}
-.empty{color:var(--mu);padding:8px 6px 14px;font-size:13px}
-footer{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#fff;border-top:1px solid var(--bd)}
-.s{display:inline-flex;font-weight:800;font-size:12px;border-radius:99px;padding:3px 10px}
-</style></head><body>
-<header><div class="lg"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.4"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg></div>
-<div style="flex:1;min-width:0"><b>IP Monitor</b><div class="mu" id="sum" style="font-size:12px">lädt …</div></div>
-<button class="btn" data-act="big">Große Ansicht</button></header>
-<main><h2>Überwachte Geräte</h2><div id="dl"></div><h2>Neue Geräte <span class="cnt" id="nc" hidden></span></h2><div id="nl"></div></main>
-<footer><button class="btn p" data-act="scan" id="sc">Netz scannen</button><span class="mu" style="font-size:12px" id="ft">Aktualisiert alle 3 Sekunden</span></footer>
-<script>
-const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});let NL=[];
-async function load(){try{const S=await (await fetch('/api/state')).json(),N=(await (await fetch('/api/neu')).json()).liste;NL=N;
- const D=S.devices.slice().sort((a,b)=>(b.status==='AUS')-(a.status==='AUS')||(a.name||a.auto||a.ip).localeCompare(b.name||b.auto||b.ip));
- const up=D.filter(d=>d.status==='EIN').length,dn=D.filter(d=>d.status==='AUS').length;
- $('#sum').innerHTML=D.length?`<span class="s" style="background:#d4f3e2;color:#0a6638">${up} online</span> <span class="s" style="background:${dn?'#fcd9db':'#eef1f6'};color:${dn?'#9b1c24':'#4a5b70'}">${dn} offline</span>`:'Noch keine Geräte';
- $('#dl').innerHTML=D.map(d=>{const off=d.status==='AUS';return `<div class="row ${off?'off':''}"><i class="dot ${off?'off':d.status?'':'na'}" aria-hidden="true"></i><div class="fl"><div class="nm">${esc(d.name||d.auto||d.ip)}</div><div class="ip">${esc(d.ip)}</div></div><div class="rt"><b style="color:${off?'#9b1c24':'#0a6638'}">${off?'AUS':d.status?'EIN':'…'}</b><br>${esc(d.dauer||'')}${!off&&d.ms?' · '+Math.round(d.ms)+' ms':''}</div></div>`}).join('')||'<div class="empty">Noch keine Geräte überwacht. In der großen Ansicht den IP-Bereich scannen und Geräte auswählen.</div>';
- const nn=N.filter(x=>x.neu);$('#nc').hidden=!nn.length;$('#nc').textContent=nn.length;
- $('#nl').innerHTML=nn.map(x=>`<div class="row"><span class="bad">NEU</span><div class="fl"><div class="nm">${esc(x.name||'(ohne Namen)')}</div><div class="ip">${esc(x.ip)} · ${esc(x.zeit.slice(0,16))}</div></div>${x.ueberwacht?'':`<button class="btn" data-act="watch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}" data-k="${esc(x.key)}">Überwachen</button>`}<button class="btn" data-act="ack" data-k="${esc(x.key)}" aria-label="Gesehen">OK</button></div>`).join('')||'<div class="empty">Keine neuen Geräte im Netz.</div>';
- $('#ft').textContent='Aktualisiert '+new Date().toLocaleTimeString('de-DE')}catch(e){$('#sum').textContent='Programm nicht erreichbar'}}
-document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act;
- if(a==='big')await post('/api/big');
- else if(a==='scan'){b.disabled=true;b.textContent='Scan läuft …';await post('/api/discover');setTimeout(()=>{b.disabled=false;b.textContent='Netz scannen';load()},9000)}
- else if(a==='watch'){await post('/api/add',{ip:b.dataset.ip,name:b.dataset.name});load()}
- else if(a==='ack'){await post('/api/neu/ack',{key:b.dataset.k});load()}});
-load();setInterval(load,3000);
-</script></body></html>"""
-
-
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
-        b = body if isinstance(body, bytes) else body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b)))
-        for k, v in (extra or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(b)
-
-    def body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+    # ---- Kern lokal starten oder mit NAS verbinden
+    def start_engine(self):
+        if self.gui["mode"] == "nas":
+            self.api = Api(self.gui["nas_url"] or "http://127.0.0.1:1", self.gui["nas_token"], self.gui["nas_insecure"])
+            self.local = False
+            return
+        self.local = True
         try:
-            return json.loads(self.rfile.read(n) or b"{}")
+            tok = open(LOCALTOKEN, encoding="utf-8").read().strip()
         except Exception:
-            return {}
-
-    def do_GET(self):
-        u = urlparse(self.path)
-        q = parse_qs(u.query)
-        try:
-            if u.path == "/":
-                return self.send(200, HTML, "text/html; charset=utf-8")
-            if u.path == "/mini":
-                return self.send(200, MINI_HTML, "text/html; charset=utf-8")
-            if u.path == "/api/neu":
-                return self.send(200, json.dumps({"liste": neu_list()}))
-            if u.path == "/api/range":
-                dp = default_prefix()
-                pre = q.get("prefix", [""])[0].strip() or dp
-                return self.send(200, json.dumps(scan_range(pre, register=(pre == dp))))
-            if u.path == "/api/version":
-                return self.send(200, json.dumps({"v": VERSION}))
-            if u.path == "/api/chart":
-                return self.send(200, json.dumps(chart_data(q.get("range", ["m"])[0], q.get("dev", ["all"])[0])))
-            if u.path == "/api/log":
-                return self.send(200, json.dumps({"log": log[::-1]}))
-            if u.path == "/api/traffic":
-                return self.send(200, json.dumps(TRAFFIC))
-            if u.path == "/api/export.json":
-                dump = {"exportiert": fmt(time.time()), "geraete": snapshot()["devices"],
-                        "protokoll": [dict(zip(["zeit", "ip", "name", "ereignis", "hinweis"], r)) for r in log],
-                        "datenverkehr": TRAFFIC}
-                return self.send(200, json.dumps(dump, ensure_ascii=False, indent=1), "application/json; charset=utf-8",
-                                 {"Content-Disposition": "attachment; filename=ip-monitor-export.json"})
-            if u.path == "/api/state":
-                return self.send(200, json.dumps(snapshot()))
-            if u.path == "/api/log.csv":
-                buf = io.StringIO()
-                w = csv.writer(buf, delimiter=";")
-                w.writerow(["Zeit", "IP", "Name", "Ereignis", "Hinweis"])
-                w.writerows(log)
-                return self.send(200, "\ufeff" + buf.getvalue(), "text/csv; charset=utf-8",
-                                {"Content-Disposition": "attachment; filename=ip-monitor-protokoll.csv"})
-            if u.path == "/api/scan":
-                ip = str(ipaddress.ip_address(q.get("ip", [""])[0].strip()))
-                return self.send(200, json.dumps(ga.scan_device(ip)))
-            if u.path == "/api/sweep":
-                net = q.get("net", [""])[0].strip()
-                return self.send(200, json.dumps({"geraete": ga.sweep(net)}))
-            self.send(404, "{}")
-        except Exception as e:
-            self.send(200, json.dumps({"fehler": f"Fehler: {e}"}))
-
-    def do_POST(self):
-        u = urlparse(self.path)
-        b = self.body()
-        try:
-            if u.path == "/api/add":
-                if b.get("items"):
-                    for it in b["items"][:300]:
-                        add_device(str(it.get("ip", "")), str(it.get("name", "")))
-                else:
-                    add_device(b.get("ip", ""), b.get("name", ""))
-            elif u.path == "/api/remove":
-                with LOCK:
-                    cfg["devices"] = [d for d in cfg["devices"] if d["ip"] != b.get("ip")]
-                    state.pop(b.get("ip"), None)
-                    save_cfg()
-            elif u.path == "/api/rename":
-                with LOCK:
-                    for d in cfg["devices"]:
-                        if d["ip"] == b.get("ip"):
-                            d["name"] = str(b.get("name", ""))[:60]
-                    save_cfg()
-            elif u.path == "/api/interval":
-                with LOCK:
-                    cfg["interval"] = max(3, min(3600, int(b.get("sec", 10))))
-                    save_cfg()
-            elif u.path == "/api/router":
-                ip = str(ipaddress.ip_address(str(b.get("ip", "")).strip())) if str(b.get("ip", "")).strip() else ""
-                with LOCK:
-                    cfg["router"] = ip
-                    save_cfg()
-            elif u.path == "/api/clearlog":
-                with LOCK:
-                    log.clear()
-                    open(LOGF, "w").close()
-            elif u.path == "/api/neu/ack":
-                neu_ack(None if b.get("all") else str(b.get("key", "")))
-            elif u.path == "/api/discover":
-                threading.Thread(target=scan_default, daemon=True).start()
-            elif u.path == "/api/mini":
-                threading.Thread(target=open_mini, daemon=True).start()
-            elif u.path == "/api/big":
-                webbrowser.open(f"http://{HOST}:{PORT}/")
-            elif u.path == "/api/shutdown":
-                self.send(200, "{}")
-                threading.Thread(target=stop_all, daemon=True).start()
+            tok = ""
+        if len(tok) < 16:
+            tok = secrets.token_hex(16)
+            try:
+                with open(LOCALTOKEN, "w", encoding="utf-8") as f:
+                    f.write(tok)
+                os.chmod(LOCALTOKEN, 0o600)
+            except Exception:
+                pass
+        last = None
+        for port in range(8766, 8780):
+            try:
+                core.start_background("127.0.0.1", port, tok)
+                self.api = Api(f"http://127.0.0.1:{port}", tok)
                 return
-            self.send(200, "{}")
-        except ValueError:
-            self.send(200, json.dumps({"fehler": "Ungültige IP-Adresse"}))
+            except OSError as e:
+                last = e
+        raise SystemExit(f"Kein freier Port für die Überwachung: {last}")
+
+    # ---- Aufbau
+    def build_ui(self):
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        side = ctk.CTkFrame(self, fg_color=C["blue"], corner_radius=0, width=232)
+        side.grid(row=0, column=0, sticky="nsew")
+        side.grid_propagate(False)
+        logo = tk.Canvas(side, width=232, height=96, bg=C["blue"], highlightthickness=0)
+        logo.pack()
+        self.logo = logo
+        logo.create_oval(22, 26, 62, 66, outline="white", width=3)
+        logo.create_oval(34, 38, 50, 54, outline="white", width=3)
+        logo.create_oval(40, 44, 44, 48, fill="white", outline="white")
+        logo.create_text(76, 36, text="IP Monitor", anchor="w", fill="white", font=(K.FONT, 16, "bold"))
+        logo.create_text(76, 58, text="Netzwerk im Blick", anchor="w", fill="#CFE0FF", font=(K.FONT, 9))
+        self.navb = {}
+        for key, ic, txt, _ in NAV:
+            b = ctk.CTkButton(side, text=f"  {ic}   {txt}", anchor="w", height=44, corner_radius=14, fg_color="transparent", hover_color="#4D80FF",
+                              text_color="white", font=font(14, "bold"), command=lambda k=key: self.show(k))
+            b.pack(fill="x", padx=14, pady=2)
+            self.navb[key] = b
+        ctk.CTkFrame(side, fg_color="transparent").pack(fill="both", expand=True)
+        self.conn = ctk.CTkLabel(side, text="", font=font(12), text_color="#DCE8FF", anchor="w", justify="left", wraplength=190)
+        self.conn.pack(fill="x", padx=20, pady=(0, 6))
+        label(side, f"Version {VERSION}", 11, color="#BBD0FF", anchor="w").pack(fill="x", padx=20, pady=(0, 16))
+        self.main = ctk.CTkFrame(self, fg_color="transparent")
+        self.main.grid(row=0, column=1, sticky="nsew", padx=(18, 12), pady=(14, 12))
+        self.main.grid_columnconfigure(0, weight=1)
+        self.main.grid_rowconfigure(0, weight=1)
+
+    def splash(self):
+        sp = tk.Canvas(self, bg=C["blue"], highlightthickness=0)
+        sp.place(x=0, y=0, relwidth=1, relheight=1)
+        t0 = time.time()
+        sounds.play((self.D.get("settings") or {}).get("sound", {}).get("start", "g_start") if self.D.get("settings") else "g_start")
+
+        def frame(now):
+            t = now - t0
+            if not sp.winfo_exists():
+                return False
+            sp.delete("all")
+            w, h = sp.winfo_width(), sp.winfo_height()
+            cx, cy = w / 2, h / 2 - 20
+            for i in range(4):
+                r = 30 + i * 26 + 6 * math.sin(t * 3 + i)
+                a = (t * (1.4 - i * 0.25)) * 57
+                sp.create_arc(cx - r, cy - r, cx + r, cy + r, start=a, extent=200 - i * 30, style="arc", outline=mix(C["blue"], "#FFFFFF", 0.9 - i * 0.18), width=3)
+            sp.create_oval(cx - 8, cy - 8, cx + 8, cy + 8, fill="white", outline="")
+            sp.create_text(cx, cy + 150, text="IP Monitor", fill="white", font=(K.FONT, 26, "bold"))
+            sp.create_text(cx, cy + 184, text="Netzwerk wird überwacht …", fill="#CFE0FF", font=(K.FONT, 12))
+            if t > 1.6:
+                sp.destroy()
+                return False
+        K.ANIM.add(frame)
+
+    def show(self, name, force=False):
+        if force and name in self.pages:
+            self.pages.pop(name).destroy()
+            self.cur = None
+        if name == self.cur:
+            return
+        if name not in self.pages:
+            cls = next(c for k, _, _, c in NAV if k == name)
+            self.pages[name] = cls(self.main, self)
+        old = self.pages.get(self.cur)
+        if old:
+            old.grid_forget()
+        self.cur = name
+        pg = self.pages[name]
+        pg.grid(row=0, column=0, sticky="nsew")
+        pg.refresh()
+        for k, b in self.navb.items():
+            on = k == name
+            b.configure(fg_color="white" if on else "transparent", text_color=C["blue2"] if on else "white", hover_color="white" if on else "#4D80FF")
+        pg.grid_configure(padx=(28, 0))
+
+        def mv(p):
+            try:
+                pg.grid_configure(padx=(int(28 * (1 - p)), 0))
+            except tk.TclError:
+                pass
+        K.ANIM.tween(0.28, mv)
+
+    def toast(self, text, bad=False):
+        self.toast_w.show(text, bad)
+
+    # ---- Hintergrundarbeit
+    def bg(self, fn, cb=None):
+        def run():
+            try:
+                r = fn()
+            except Exception as e:
+                r = e
+            if cb:
+                self.q.put(("call", cb, r))
+        threading.Thread(target=run, daemon=True).start()
+
+    def post(self, path, body, ok=None, after=None):
+        def done(r):
+            if isinstance(r, Exception):
+                self.toast(str(r), True)
+                return
+            if ok:
+                self.toast(ok)
+            if after:
+                after()
+            self.poke.set()
+        self.bg(lambda: self.api.req(path, body), done)
+
+    def save_settings(self, patch):
+        s = self.D.get("settings")
+        if s:                                                            # sofort anzeigen, dann speichern
+            for k, v in patch.items():
+                if isinstance(v, dict):
+                    for kk, vv in v.items():
+                        if isinstance(vv, dict):
+                            s[k].setdefault(kk, {}).update(vv)
+                        else:
+                            s[k][kk] = vv
+        self.post("/api/settings", patch)
+
+    def poller(self):
+        n = 0
+        while not self.quitting:
+            try:
+                st = self.api.req("/api/state", timeout=6)
+                self.q.put(("data", "state", st))
+                if n % 2 == 0:
+                    self.q.put(("data", "neu", self.api.req("/api/neu", timeout=6).get("liste", [])))
+                    self.q.put(("data", "traffic", self.api.req("/api/traffic", timeout=6)))
+                if n % 6 == 0 or "settings" not in self.D:
+                    self.q.put(("data", "settings", self.api.req("/api/settings", timeout=6)))
+                self.q.put(("conn", True, ""))
+            except ApiAuth:
+                self.q.put(("conn", False, "Zugangscode falsch"))
+            except Exception as e:
+                self.q.put(("conn", False, str(e)))
+            n += 1
+            self.poke.wait(2.0)
+            self.poke.clear()
+
+    def pump(self):
+        changed = set()
+        try:
+            while True:
+                it = self.q.get_nowait()
+                if it[0] == "call":
+                    try:
+                        it[1](it[2])
+                    except Exception as e:
+                        print("Fehler:", e, file=sys.stderr)
+                elif it[0] == "data":
+                    self.D[it[1]] = it[2]
+                    changed.add(it[1])
+                elif it[0] == "conn":
+                    if it[1] != self.conn_ok:
+                        self.conn_ok = it[1]
+                        where = "Dieser PC" if self.local else "NAS"
+                        self.conn.configure(text=f"●  {where}: verbunden" if it[1] else f"●  {where}: keine Verbindung\n{it[2][:60]}")
+                elif it[0] == "cmd":
+                    self.command(it[1])
+        except queue.Empty:
+            pass
+        if "state" in changed:
+            self.on_state()
+        if "neu" in changed:
+            self.on_neu()
+        if changed:
+            pg = self.pages.get(self.cur)
+            if pg:
+                try:
+                    pg.refresh()
+                except Exception as e:
+                    print("Seitenfehler:", e, file=sys.stderr)
+            self.update_tray()
+            n = sum(1 for x in self.D.get("neu", []) if x["neu"])
+            self.navb["neu"].configure(text=f"  ✚   Neue Geräte" + (f"   ● {n}" if n else ""))
+        self.after(120, self.pump)
+
+    # ---- Ereignisse: Toene, Meldungen, Alarm
+    def sound_on(self):
+        s = (self.D.get("settings") or {}).get("sound", {})
+        return s.get("master", True)
+
+    def play(self, sid):
+        if sid and self.sound_on():
+            sounds.play(sid)
+
+    def on_state(self):
+        devs = self.D["state"]["devices"]
+        cur = {d["ip"]: d["status"] for d in devs}
+        if not self.first:
+            for d in devs:
+                old, new, al = self.prev.get(d["ip"]), d["status"], d["alert"]
+                if old and new and old != new:
+                    if new == "AUS":
+                        self.play(al["offline"])
+                        if al["meldung"]:
+                            self.notify("Gerät offline", f"{dev_name(d)} ({d['ip']}) antwortet nicht mehr")
+                        if al["prio"] == "hoch" and al.get("wiederholen"):
+                            self.alarms[d["ip"]] = time.time() + al["wiederholen"]
+                    elif new == "EIN":
+                        self.play(al["online"])
+                        if al["meldung"]:
+                            self.notify("Gerät wieder online", f"{dev_name(d)} ({d['ip']})")
+                        self.alarms.pop(d["ip"], None)
+                        self.acked.discard(d["ip"])
+        else:
+            for d in devs:                                               # schon beim Start offene Alarme
+                if d["status"] == "AUS" and d["alert"]["prio"] == "hoch" and d["alert"].get("wiederholen"):
+                    self.alarms[d["ip"]] = time.time() + d["alert"]["wiederholen"]
+        self.first = False
+        self.prev = cur
+        for ip in list(self.alarms):
+            if ip not in cur:
+                self.alarms.pop(ip)
+
+    def on_neu(self):
+        keys = {x["key"] for x in self.D["neu"] if x["neu"]}
+        if self.prev_neu is not None:
+            new = [x for x in self.D["neu"] if x["neu"] and x["key"] not in self.prev_neu]
+            if new:
+                s = (self.D.get("settings") or {}).get("sound", {})
+                self.play(s.get("neu", "g_neu"))
+                x = new[0]
+                self.notify("Neues Gerät im Netz", f"{x['name'] or x['ip']} ({x['ip']})" + (f" und {len(new) - 1} weitere" if len(new) > 1 else ""))
+        self.prev_neu = keys
+
+    def alarm_tick(self):
+        now = time.time()
+        for ip, t in list(self.alarms.items()):
+            if ip in self.acked:
+                continue
+            d = next((x for x in (self.D.get("state") or {}).get("devices", []) if x["ip"] == ip), None)
+            if d and now >= t:
+                self.play(d["alert"]["offline"] or "g_alarm")
+                self.alarms[ip] = now + max(10, d["alert"].get("wiederholen") or 30)
+        self.after(1000, self.alarm_tick)
+
+    def ack_alarms(self):
+        self.acked |= set(self.alarms)
+        self.alarms.clear()
+        pg = self.pages.get("dash")
+        if pg:
+            pg.refresh()
+
+    def notify(self, title, text):
+        if self.tray:
+            try:
+                self.tray.notify(text, title)
+            except Exception:
+                pass
+
+    # ---- Fenster
+    def show_main(self):
+        self.deiconify()
+        self.state("normal")
+        self.lift()
+        self.focus_force()
+
+    def show_info(self, ip):
+        InfoWin(self, ip)
+
+    def go_scan(self):
+        self.show("devices")
+        pg = self.pages["devices"]
+        self.after(100, pg.start_scan)
+
+    def open_mini(self):
+        if self.mini is not None and self.mini.winfo_exists():
+            self.mini.destroy()
+        self.mini = MiniWin(self)
+
+    def on_close(self):
+        if self.tray:
+            self.withdraw()
+            if not self.D.get("_hint"):
+                self.D["_hint"] = True
+                self.notify("IP Monitor läuft weiter", "Das Symbol bei der Uhr öffnet das Mini-Fenster. Beenden über Rechtsklick.")
+        else:
+            self.quit_app()
+
+    def quit_app(self):
+        if self.quitting:
+            return
+        self.quitting = True
+        try:
+            if self.tray:
+                self.tray.stop()
+        except Exception:
+            pass
+        try:
+            core.save_hist()
+            core.STOP.set()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        os._exit(0)
+
+    def restart(self):
+        args = [sys.executable] + ([] if FROZEN else [os.path.abspath(sys.argv[0])]) + [a for a in sys.argv[1:] if a not in ("--tray",)]
+        try:
+            core.save_hist()
+        except Exception:
+            pass
+        subprocess.Popen(args)
+        self.quit_app()
+
+    # ---- Tray
+    def start_tray(self):
+        try:
+            import pystray
+        except Exception:
+            return
+        try:
+            menu = pystray.Menu(
+                pystray.MenuItem("Programm öffnen", lambda i, m: self.q.put(("cmd", "show")), default=True),
+                pystray.MenuItem("Mini-Fenster", lambda i, m: self.q.put(("cmd", "mini"))),
+                pystray.MenuItem("Neue Geräte", lambda i, m: self.q.put(("cmd", "neu"))),
+                pystray.MenuItem("Beenden", lambda i, m: self.q.put(("cmd", "quit"))))
+            self.tray = pystray.Icon("ipmonitor", tray_image("#2F6BFF"), "IP Monitor", menu)
+            if hasattr(self.tray, "run_detached"):
+                try:
+                    self.tray.run_detached()
+                    return
+                except Exception:
+                    pass
+            threading.Thread(target=self.tray.run, daemon=True).start()
+        except Exception:
+            self.tray = None
+
+    def update_tray(self):
+        if not self.tray or not self.D.get("state"):
+            return
+        devs = self.D["state"]["devices"]
+        up = sum(1 for d in devs if d["status"] == "EIN")
+        down = sum(1 for d in devs if d["status"] == "AUS")
+        n = sum(1 for x in self.D.get("neu", []) if x["neu"])
+        key = (down > 0, n > 0, bool(devs))
+        if key != getattr(self, "_tk", None):
+            self._tk = key
+            try:
+                self.tray.icon = tray_image("#E5384A" if down else "#12A150" if devs else "#2F6BFF", "#2F6BFF" if n else None)
+            except Exception:
+                pass
+        try:
+            self.tray.title = f"IP Monitor – {up} von {len(devs)} online" + (f", {n} neu" if n else "")
+        except Exception:
+            pass
+
+    def command(self, c):
+        if c == "show":
+            self.show_main()
+        elif c == "mini":
+            self.open_mini()
+        elif c == "neu":
+            self.show_main()
+            self.show("neu")
+        elif c == "quit":
+            self.quit_app()
+
+    # ---- nur eine Instanz
+    def start_control(self):
+        try:
+            s = socket.socket()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", CTRL_PORT))
+            s.listen(4)
+        except OSError:
+            return
+        self.ctrl_srv = s
+
+        def loop():
+            while True:
+                try:
+                    c, _ = s.accept()
+                    c.settimeout(2)
+                    cmd = c.recv(64).decode("utf-8", "ignore").strip()
+                    if cmd == "VERSION":
+                        c.sendall(VERSION.encode())
+                    elif cmd in ("SHOW", "MINI", "QUIT"):
+                        self.q.put(("cmd", cmd.lower()))
+                        c.sendall(b"OK")
+                    c.close()
+                except Exception:
+                    pass
+        threading.Thread(target=loop, daemon=True).start()
+
+    # ---- Windows-Autostart
+    RUNKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+    def autostart_on(self):
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUNKEY) as k:
+                winreg.QueryValueEx(k, "IPMonitor")
+            return True
+        except Exception:
+            return False
+
+    def set_autostart(self, on):
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.RUNKEY, 0, winreg.KEY_SET_VALUE) as k:
+                if on:
+                    cmd = f'"{sys.executable}" --tray' if FROZEN else f'"{sys.executable}" "{os.path.abspath(sys.argv[0])}" --tray'
+                    winreg.SetValueEx(k, "IPMonitor", 0, winreg.REG_SZ, cmd)
+                else:
+                    winreg.DeleteValue(k, "IPMonitor")
+            self.toast("Autostart eingeschaltet" if on else "Autostart ausgeschaltet")
         except Exception as e:
-            self.send(200, json.dumps({"fehler": str(e)}))
+            self.toast(f"Autostart nicht möglich: {e}", True)
+
+
+def ctrl_send(cmd, timeout=1.5):
+    try:
+        with socket.create_connection(("127.0.0.1", CTRL_PORT), timeout=timeout) as c:
+            c.sendall(cmd.encode())
+            c.settimeout(timeout)
+            return c.recv(64).decode()
+    except Exception:
+        return None
 
 
 def main():
-    global SERVER
-    if os.name == "nt":
-        try:                               # scharfe Darstellung + richtige Pixelwerte fuer die Fensterplatzierung
-            import ctypes
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
-    load()
-    url = f"http://{HOST}:{PORT}/"
-    SERVER = None
-    for versuch in range(25):
-        try:
-            SERVER = ThreadingHTTPServer((HOST, PORT), H)
-            break
-        except OSError:                   # Port belegt: laeuft schon eine Instanz?
-            if versuch == 0:
-                try:
-                    with urllib.request.urlopen(url + "api/version", timeout=2) as r:
-                        alt = json.loads(r.read()).get("v")
-                except Exception:
-                    alt = None
-                if alt == VERSION:        # gleiche Version laeuft schon -> dort Fenster oeffnen
-                    if "--mini" in sys.argv:
-                        try:
-                            urllib.request.urlopen(urllib.request.Request(url + "api/mini", data=b"{}", method="POST"), timeout=3)
-                        except Exception:
-                            pass
-                    elif "--no-browser" not in sys.argv:
-                        webbrowser.open(url)
-                    return
-                try:                      # andere/alte Version -> sauber beenden lassen und uebernehmen
-                    urllib.request.urlopen(urllib.request.Request(url + "api/shutdown", data=b"{}", method="POST"), timeout=3)
-                except Exception:
-                    pass
-            time.sleep(0.4)
-    if SERVER is None:
-        webbrowser.open(url)
-        return
-    threading.Thread(target=monitor_loop, daemon=True).start()
-    threading.Thread(target=traffic_loop, daemon=True).start()
-    threading.Thread(target=discover_loop, daemon=True).start()
-    if os.name == "nt" or os.environ.get("IPM_TRAY"):
-        start_tray()
-    if "--mini" in sys.argv:
-        threading.Timer(1.0, open_mini).start()
-    elif "--no-browser" not in sys.argv:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
-    try:
-        SERVER.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    args = sys.argv[1:]
+    tray, mini = "--tray" in args, "--mini" in args
+    v = ctrl_send("VERSION")
+    if v:                                                            # laeuft schon
+        if v == VERSION:
+            ctrl_send("MINI" if mini else "SHOW")
+            return
+        ctrl_send("QUIT")                                            # aeltere Version ablösen
+        time.sleep(2.0)
+    App(start_hidden=tray, start_mini=mini).mainloop()
 
 
 if __name__ == "__main__":

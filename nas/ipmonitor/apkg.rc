@@ -1,0 +1,19 @@
+Package:	ipmonitor
+Version:	2.0.0
+Packager:	Butchies
+Email:
+Homepage:	https://github.com/Butchies/netip
+Description:	IP Monitor - ueberwacht Geraete im Netzwerk (EIN/AUS), Protokoll, Push aufs Handy
+Icon:		ipmonitor.png
+AddonShowName:	IP Monitor
+AddonIndexPage:	index.html
+AddonUsedPort:	8766
+InstDepend:
+InstConflict:
+StartDepend:
+StartConflict:
+CenterType:
+UserControl:
+MinFWVer:
+MaxFWVer:
+IndividualFlag: 0
