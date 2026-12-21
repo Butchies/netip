@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 import funk as funkmod
 import geraet_auslesen as ga
 
-VERSION = "2.0.18"
+VERSION = "2.0.19"
 HOST, PORT = "127.0.0.1", 8766
 TOKEN = ""                      # leer = kein Passwortschutz (nur fuer lokalen Betrieb gedacht)
 DATA_DIR = os.environ.get("IPM_DATA") or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
@@ -202,6 +202,7 @@ def run_check(d):
                 if not first:
                     st["off_dur"] = now - s["since"]
                 s["status"], s["since"] = "EIN", now
+                s["blink"] = not first     # blinkt, bis es angetippt (bestaetigt) wird
                 add_log(ip, device_name(d), "EIN", "Start der Überwachung" if first else dur)
         else:
             s["fails"] += 1
@@ -212,6 +213,7 @@ def run_check(d):
                 if not first:
                     st["on_dur"] = now - s["since"]
                 s["status"], s["since"] = "AUS", now
+                s["blink"] = not first
                 add_log(ip, device_name(d), "AUS", "Start der Überwachung" if first else dur)
     if ip not in ip_name_cache:
         try:
@@ -265,7 +267,7 @@ def snapshot():
                 "ms": s.get("ms"),
                 "verf": round(100 * s["okc"] / s["checks"], 1) if s.get("checks") else None,
                 "hist": s.get("hist", []),
-                "since": s.get("since"), "stat": STAT.get(d["ip"], {}),
+                "since": s.get("since"), "stat": STAT.get(d["ip"], {}), "blink": bool(s.get("blink")),
                 "prio": d.get("prio", "normal"), "ton_online": d.get("ton_online", "std"),
                 "ton_offline": d.get("ton_offline", "std"), "meldung": d.get("meldung", "std"),
                 "alert": alert_for(d),
@@ -846,12 +848,14 @@ button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;w
 .hdr h1,.hdr .mu{color:#fff}.hdr .mu{opacity:.85}.hdr>div:first-child{background:rgba(255,255,255,.2)!important}
 .hdr .seg{background:rgba(255,255,255,.18);box-shadow:none}.hdr .seg button{color:#fff}.hdr .seg button[aria-pressed=true]{background:#fff;color:#1e4fd8}
 .hdr label.mu{color:#fff}
-.dev .bdg{animation:pulse 2.4s ease-in-out infinite}
+.bdg.blink,.blink-t{animation:blinkx 1s ease-in-out infinite}@keyframes blinkx{0%,100%{opacity:1}50%{opacity:.18}}
+@media (prefers-reduced-motion:reduce){.bdg.blink,.blink-t{animation:none;outline:3px solid currentColor;outline-offset:2px}}
 @keyframes pulse{50%{transform:scale(1.06)}}
 @media(max-width:700px){.hdr{order:-9}#cards{order:-8}#funkcard{order:-4}#lastcard{order:-7}#newcard{order:-6}#rangecard{order:-5}main{padding:12px 12px 34px;gap:14px}h1{font-size:22px}.card{padding:16px;border-radius:16px}.map{transform:scale(.52);transform-origin:top left;margin:0;height:250px}#rangecard .rgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #8b97f0;outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body class="vb">
+<a id="appback" href="/m" hidden style="position:sticky;top:0;z-index:40;align-items:center;gap:8px;min-height:48px;padding:0 18px;background:#14213D;color:#fff;font-weight:700;text-decoration:none">‹ Zur Startseite</a>
 <main>
 <div class="row hdr"><div style="width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#2f6bff,#1e4fd8);display:flex;align-items:center;justify-content:center"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.2"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg></div>
 <div style="flex:1;min-width:170px"><h1>IP Monitor</h1><div class="mu" id="sub">Alle Geräte auf einen Blick</div></div>
@@ -971,7 +975,7 @@ function render(){
  $('#radar').innerHTML='<div class="rg" style="inset:56px"></div><div class="rg" style="inset:104px"></div><div class="sweep"></div>'+D.slice(0,14).map((d,i)=>{const a=i*137.5*Math.PI/180,r=40+(i*37%85),c=d.status==='AUS'?'#d93a43':'#16a05a';
   return `<span class="bl" style="left:${Math.round(140+r*Math.cos(a))}px;top:${Math.round(140+r*Math.sin(a))}px;background:${c}">${d.status==='AUS'?'':'<i></i>'}</span>`}).join('');
  $('#cards').innerHTML=D.length?D.map(d=>{const off=d.status==='AUS',h=(d.hist||[]).map(v=>`<span style="height:${off?4:6+Math.min(30,v*2)}px"></span>`).join('');
-  return `<article class="card dev ${off?'off':''}"><div class="row" style="justify-content:space-between"><span class="bdg">${d.status||'…'}</span><button class="lnk red" data-act="del" data-ip="${esc(d.ip)}" aria-label="Entfernen">×</button></div>
+  return `<article class="card dev ${off?'off':''}"><div class="row" style="justify-content:space-between"><span class="bdg${d.blink?' blink':''}">${d.status||'…'}</span><button class="lnk red" data-act="del" data-ip="${esc(d.ip)}" aria-label="Entfernen">×</button></div>
   <div><div style="font-weight:800;font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</div><div class="mono mu ipl" data-act="info" data-ip="${esc(d.ip)}" style="font-size:14px">${esc(d.ip)}</div></div>
   <div class="sp">${h}</div><div class="row mu" style="justify-content:space-between;font-size:14px"><span>${esc(d.dauer)}</span><span>${d.ms!=null?d.ms+' ms':'—'}</span><span>${d.verf!=null?d.verf+' %':'—'}</span></div>
   <div class="row" style="gap:2px"><button class="lnk" data-act="info" data-ip="${esc(d.ip)}">auslesen</button><button class="lnk" data-act="chart" data-ip="${esc(d.ip)}">Verlauf</button><button class="lnk" data-act="ren" data-ip="${esc(d.ip)}" data-n="${esc(d.name)}">umbenennen</button></div></article>`}).join(''):'<div class="card mu">Noch keine IP – oben eintragen oder im Netz scannen.</div>';
@@ -1038,7 +1042,7 @@ function renderLast(){if(!S)return;const now=Date.now()/1000,mode=$('#lsort').va
    dOff:dn?'<b>'+fd(cur)+'</b><span class="sm">läuft</span>':st.off_dur?fd(st.off_dur)+'<span class="sm">letzte Phase</span>':'–',
    tOn:fd(st.tot_on||0),tOff:fd(st.tot_off||0)}});
  rows.sort((a,b)=>mode==='name'?a.name.localeCompare(b.name):mode==='on'?b.on-a.on:mode==='off'?b.off-a.off:a.rank-b.rank||a.name.localeCompare(b.name));
- $('#lbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.name)}</b><span class="sm mono ipl" data-act="info" data-ip="${esc(r.d.ip)}">${esc(r.d.ip)}</span></td><td><span class="${r.d.status==='AUS'?'no':'go'}">${r.d.status||'…'}</span></td><td>${r.cOn}</td><td>${r.dOn}</td><td>${r.cOff}</td><td>${r.dOff}</td><td>${r.tOn}</td><td>${r.tOff}</td></tr>`).join('')||'<tr><td colspan="8" class="mu">Noch keine Geräte.</td></tr>'}
+ $('#lbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.name)}</b><span class="sm mono ipl" data-act="info" data-ip="${esc(r.d.ip)}">${esc(r.d.ip)}</span></td><td><span class="${r.d.status==='AUS'?'no':'go'}${r.d.blink?' blink-t':''}">${r.d.status||'…'}</span></td><td>${r.cOn}</td><td>${r.dOn}</td><td>${r.cOff}</td><td>${r.dOff}</td><td>${r.tOn}</td><td>${r.tOff}</td></tr>`).join('')||'<tr><td colspan="8" class="mu">Noch keine Geräte.</td></tr>'}
 $('#lsort').onchange=renderLast;
 
 let R=null,RSEL=new Set(),RF='all',RBUSY=false;
@@ -1121,7 +1125,8 @@ function ivScan(d){if(d.fehler)return '<div style="color:#9b1c24">'+esc(d.fehler
  (ports.length?ivSec('Offene Ports und Dienste ('+ports.length+')',ports):'<h3>Offene Ports und Dienste</h3><div class="mu">Keine der geprüften Ports offen.</div>')}
 function ivLog(ip,log){const rows=(log||[]).filter(l=>l[1]===ip).slice(0,15);
  return rows.length?`<h3>Letzte Ereignisse</h3><div style="display:flex;flex-direction:column;gap:4px">${rows.map(l=>`<div class="row" style="gap:10px;font-size:14px"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${evc(l[3])}">${esc(l[3])}</b><span class="mu">${esc(l[4])}</span></div>`).join('')}</div>`:''}
-async function openInfo(ip){const d=(S?S.devices:[]).find(x=>x.ip===ip)||{ip:ip,stat:{}};
+function ackDev(ip){const d=S&&S.devices.find(x=>x.ip===ip);if(d&&d.blink){d.blink=false;try{render();renderLast()}catch(e){}fetch('/api/ack',{method:'POST',body:JSON.stringify({ip:ip}),keepalive:true})}}
+async function openInfo(ip){ackDev(ip);const d=(S?S.devices:[]).find(x=>x.ip===ip)||{ip:ip,stat:{}};
  $('#ivh').textContent='Geräte-Info '+ip;const b=$('#ivb');
  const head=ivBase(d)+`<div class="row" style="gap:8px;margin-top:6px"><button class="btn2" data-act="ivchart" data-ip="${esc(ip)}">Verlauf (Diagramm)</button><button class="btn2" data-act="ivlog" data-ip="${esc(ip)}">Gesamtes Protokoll</button><button class="btn2" data-act="ren" data-ip="${esc(ip)}" data-n="${esc(d.name||'')}">Umbenennen</button></div>`;
  b.innerHTML=head+'<div id="ivrest" class="mu" style="margin-top:12px">Lese Netzwerk-Infos und Ports aus … (kann bis ca. 20 Sek. dauern)</div>';
@@ -1196,6 +1201,9 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
  document.getElementById('setbtn').onclick=function(){open=!open;document.getElementById('setbody').style.display=open?'block':'none';this.textContent=open?'Schließen':'Öffnen';if(open)draw()};
 })();
 
+(function(){const q=new URLSearchParams(location.search);if(q.get('app')){const a=$('#appback');a.hidden=false;a.style.display='flex'}
+ window.addEventListener('load',function(){setTimeout(function(){try{if(q.get('info'))openInfo(q.get('info'));else if(q.get('log'))openLog('');else if(q.get('open')==='set')$('#setbtn').click();
+  if(location.hash){const h=document.querySelector(location.hash);if(h){h.scrollIntoView();if(h.focus&&h.tagName==='TEXTAREA')h.focus()}}}catch(e){}},900)})})();
 load();setInterval(load,3000);loadTraffic();setInterval(loadTraffic,3000);loadChart();setInterval(loadChart,15000);
 </script></body></html>
 """
@@ -1231,8 +1239,98 @@ def login_page(setup=False, msg=""):
             'document.getElementById("f").onsubmit=async function(ev){ev.preventDefault();var c=document.getElementById("c").value;'
             + ('var r=await fetch("/api/setup",{method:"POST",body:JSON.stringify({code:c})});var j=await r.json();'
                'if(j.fehler){document.getElementById("e").textContent=j.fehler;return}' if setup else '') +
-            'document.cookie="ipm_t="+encodeURIComponent(c)+"; Path=/; Max-Age=31536000; SameSite=Strict";location.href="/"}'
+            'document.cookie="ipm_t="+encodeURIComponent(c)+"; Path=/; Max-Age=31536000; SameSite=Strict";location.href=location.pathname}'
             '</script></body></html>')
+
+
+MOBILE_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#EEF2FA"><link rel="icon" href="/icon.png"><title>IP Monitor</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:#EEF2FA;color:#14213D;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer;text-align:left}
+button:focus-visible,a:focus-visible{outline:3px solid #7C9DFF;outline-offset:2px}
+#app{height:100%;height:100dvh;display:flex;flex-direction:column;max-width:560px;margin:0 auto;position:relative;overflow:hidden}
+header{flex:none;display:flex;align-items:center;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 18px) 18px 8px 22px}
+h1{margin:0;font-size:30px;line-height:1.05;font-weight:800}.sub{font-size:13px;color:#51607E;margin-top:3px}
+#mbtn{height:48px;padding:0 16px 0 18px;border-radius:24px;background:#14213D;color:#fff;display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
+main{flex:1;overflow:auto;padding:6px 16px 12px;display:flex;flex-direction:column;gap:10px;-webkit-overflow-scrolling:touch}
+.row{flex:none;display:flex;align-items:center;gap:14px;width:100%;background:#fff;border-radius:20px;padding:12px 14px 12px 12px;min-height:70px;box-shadow:0 2px 10px rgba(20,33,61,.07)}
+.chip{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;flex:none;background:#E3E8F2;color:#51607E}
+.chip.on{background:#CFF1DF;color:#08502B}.chip.off{background:#FAD3D6;color:#8E1820}
+.chip.blink{animation:blinkx 1s ease-in-out infinite;box-shadow:0 0 0 3px currentColor}
+@keyframes blinkx{0%,100%{opacity:1}50%{opacity:.18}}
+@media (prefers-reduced-motion:reduce){.chip.blink{animation:none;outline:3px solid currentColor;outline-offset:3px}.sheet,.veil{transition:none!important}}
+.nm{font-weight:700;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ip{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#51607E}
+.when{font-size:12px;color:#51607E;text-align:right;max-width:118px;line-height:1.3;flex:none}
+footer{flex:none;padding:10px 16px calc(env(safe-area-inset-bottom) + 16px);background:linear-gradient(180deg,rgba(238,242,250,0),#EEF2FA 28%)}
+.info{display:flex;align-items:center;gap:12px;min-height:84px;border-radius:22px;padding:12px 14px 12px 16px;text-decoration:none;color:inherit}
+.info.neu{background:linear-gradient(135deg,#FFE9A8,#FFD27A);box-shadow:0 8px 22px rgba(140,90,0,.22)}.info.none{background:#fff;border:2px solid #BFE7D2}
+.info b{display:block;font-weight:800;font-size:16px}.info small{display:block;font-size:13px;margin-top:2px}
+.neu b{color:#3F2A00}.neu small{color:#664500}.none b{color:#0A4A2A}.none small{color:#2C6A4A}
+#seen{background:#3F2A00;color:#fff;font-weight:700;font-size:14px;padding:0 16px;border-radius:14px;min-height:46px;flex:none}
+.tick{width:40px;height:40px;border-radius:50%;background:#1E9E5C;display:flex;align-items:center;justify-content:center;flex:none}
+.veil{position:absolute;inset:0;background:rgba(20,33,61,.5);z-index:3;opacity:0;pointer-events:none;transition:opacity .3s ease}
+.sheet{position:absolute;top:0;bottom:0;right:0;width:min(318px,88%);background:#F7F9FD;z-index:4;border-radius:28px 0 0 28px;display:flex;flex-direction:column;box-shadow:-12px 0 44px rgba(20,33,61,.28);transform:translateX(105%);visibility:hidden;transition:transform .3s cubic-bezier(.2,.8,.2,1),visibility 0s linear .3s}
+.open .veil{opacity:1;pointer-events:auto}.open .sheet{transform:none;visibility:visible;transition:transform .3s cubic-bezier(.2,.8,.2,1),visibility 0s}
+.sh{flex:none;display:flex;align-items:center;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 18px) 16px 8px 22px;font-weight:800;font-size:22px}
+#x{width:46px;height:46px;border-radius:50%;background:#E3E9F6;display:flex;align-items:center;justify-content:center}
+#menu{flex:1;overflow:auto;padding:4px 14px 16px;display:flex;flex-direction:column;gap:8px}
+.g{flex:none;display:flex;align-items:center;gap:14px;min-height:56px;padding:0 14px;border-radius:18px;background:#fff;font-weight:700;font-size:16px;width:100%;box-shadow:0 1px 6px rgba(20,33,61,.07)}
+.g.o{background:#14213D;color:#fff}.g .ic{width:34px;height:34px;border-radius:11px;background:#E8EEFB;display:flex;align-items:center;justify-content:center;flex:none}.g.o .ic{background:rgba(255,255,255,.16)}
+.g .t{flex:1}.g .ch{transition:transform .2s}.g.o .ch{transform:rotate(180deg)}
+.k{flex:none;display:flex;align-items:center;min-height:46px;margin:-2px 0 0 22px;padding:0 14px;border-radius:14px;background:#E8EEFB;font-size:15px;font-weight:500;color:#23324F;width:calc(100% - 22px)}
+.sf{flex:none;padding:10px 22px calc(env(safe-area-inset-bottom) + 20px);font-size:13px;color:#51607E}
+</style></head><body><div id="app">
+<header><div><h1>Geräte</h1><div class="sub" id="cnt">lädt …</div></div>
+<button id="mbtn" aria-label="Menü öffnen">Menü<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button></header>
+<main id="list"></main>
+<footer id="foot"></footer>
+<div class="veil" id="veil"></div>
+<nav class="sheet" id="sheet" aria-label="Hauptmenü"><div class="sh">Menü<button id="x" aria-label="Menü schließen"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#14213D" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<div id="menu"></div><div class="sf" id="sf"></div></nav></div>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let S=null,NL=[],DISC=300,OPEN='geraete';
+function fd(sec){sec=Math.max(0,Math.floor(sec));const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60),x=sec%60;return d?d+' Tg '+h+' Std':h?h+' Std '+m+' Min':m?m+' Min':x+' Sek'}
+async function get(u){const r=await fetch(u);if(r.status===401){location.href='/';throw 0}return r.json()}
+function ack(ip){try{fetch('/api/ack',{method:'POST',body:JSON.stringify({ip:ip}),keepalive:true})}catch(e){}}
+function sub(d){const now=Date.now()/1000,st=d.stat||{};
+ if(d.status==='EIN')return 'online seit '+fd(now-d.since);
+ if(d.status==='AUS')return st.on_ts?'offline seit '+fd(now-d.since):'noch nie online';return 'wird geprüft …'}
+function render(){if(!S)return;const D=S.devices.slice().sort((a,b)=>{const r=x=>x.status==='AUS'?0:x.status==='EIN'?1:2;return r(a)-r(b)||(b.blink?1:0)-(a.blink?1:0)||(a.name||a.auto||a.ip).localeCompare(b.name||b.auto||b.ip)});
+ const up=D.filter(d=>d.status==='EIN').length,dn=D.filter(d=>d.status==='AUS').length;$('#cnt').textContent=up+' online · '+dn+' offline';document.title=(dn?'('+dn+' AUS) ':'')+'IP Monitor';
+ const l=$('#list');if(l.dataset.sig===JSON.stringify(D.map(d=>[d.ip,d.status,d.blink,d.name,d.auto,Math.floor((Date.now()/1000-d.since)/60)])))return;
+ l.dataset.sig=JSON.stringify(D.map(d=>[d.ip,d.status,d.blink,d.name,d.auto,Math.floor((Date.now()/1000-d.since)/60)]));
+ l.innerHTML=D.length?D.map(d=>{const on=d.status==='EIN',off=d.status==='AUS';
+  return `<button class="row" data-ip="${esc(d.ip)}" aria-label="${esc((d.name||d.auto||'Unbenannt')+', '+d.ip+', '+(on?'online':off?'offline':'wird geprüft')+(d.blink?', neu, zum Bestätigen antippen':''))}"><span class="chip ${on?'on':off?'off':''} ${d.blink?'blink':''}">${on?'EIN':off?'AUS':'…'}</span><span style="flex:1;min-width:0"><div class="nm">${esc(d.name||d.auto||'Unbenannt')}</div><div class="ip">${esc(d.ip)}</div></span><span class="when">${esc(sub(d))}</span></button>`}).join(''):'<div class="sub" style="padding:20px">Noch keine Geräte. Im Menü unter „Geräte“ eintragen.</div>'}
+function renderInfo(){const nn=NL.filter(x=>x.neu),f=$('#foot');
+ if(nn.length){const n=nn[0];f.innerHTML=`<div class="info neu"><a href="/?app=1#newcard" style="flex:1;min-width:0;text-decoration:none;color:inherit"><b>${nn.length===1?'1 neues Gerät gefunden':nn.length+' neue Geräte gefunden'}</b><small>${esc(n.name||n.ip)}${nn.length>1?' und '+(nn.length-1)+' weitere':''} · ${esc(n.zeit)}</small></a><button id="seen">Gesehen</button></div>`;
+  $('#seen').onclick=async()=>{await fetch('/api/neu/ack',{method:'POST',body:JSON.stringify({all:true})});NL.forEach(x=>x.neu=false);renderInfo()}}
+ else f.innerHTML=`<div class="info none"><span class="tick"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><div><b>Keine neuen Geräte gefunden</b><small>Suche automatisch alle ${DISC>=60?Math.round(DISC/60)+' Min.':DISC+' Sek.'}</small></div></div>`}
+const IC={home:'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',dev:'M3 5h18v11H3zM8 20h8M12 16v4',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',wifi:'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',bars:'M5 20V10M12 20V4M19 20v-7',set:'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4'};
+const A='/?app=1';
+const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
+ {id:'geraete',t:'Geräte',i:IC.dev,k:[['Alle Geräte','/m'],['Gerät hinzufügen',A+'#ips'],['Netz scannen',A+'#rangecard']]},
+ {id:'verlauf',t:'Verlauf und Protokoll',i:IC.clock,k:[['Zuletzt online / offline',A+'#lastcard'],['Protokoll',A+'&log=1'],['Diagramme',A+'#chartcard']]},
+ {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard']]},
+ {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
+ {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set'],['Meldungen (Push)',A+'&open=set'],['NAS: Zuhause / Unterwegs','js:app']]}];
+function menu(){$('#menu').innerHTML=G.map(g=>{const o=OPEN===g.id,has=!!g.k;
+ return `<button class="g ${o?'o':''}" data-g="${g.id}" ${has?`aria-expanded="${o}"`:''}><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${g.i}"/></svg></span><span class="t">${g.t}</span>${has?'<svg class="ch" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>':''}</button>`+(o&&has?g.k.map(k=>`<button class="k" data-go="${esc(k[1])}">${esc(k[0])}</button>`).join(''):'')}).join('')}
+function go(u){if(u==='js:app'){if(window.IPMApp&&IPMApp.settings)IPMApp.settings();else alert('Die Adresse (Zuhause / Unterwegs) stellst du in der Handy-App ein.');return}
+ if(u==='/m'){$('#app').classList.remove('open');return}location.href=u}
+$('#menu').onclick=e=>{const g=e.target.closest('[data-g]'),k=e.target.closest('[data-go]');
+ if(k)return go(k.dataset.go);if(!g)return;const x=G.find(y=>y.id===g.dataset.g);if(x.go)return go(x.go);OPEN=OPEN===x.id?'':x.id;menu()};
+$('#mbtn').onclick=()=>{$('#app').classList.add('open')};$('#x').onclick=$('#veil').onclick=()=>{$('#app').classList.remove('open')};
+$('#list').onclick=e=>{const r=e.target.closest('[data-ip]');if(!r)return;const ip=r.dataset.ip,d=S&&S.devices.find(x=>x.ip===ip);
+ if(d)d.blink=false;ack(ip);location.href='/?app=1&info='+encodeURIComponent(ip)};
+$('#sf').textContent='NAS '+location.host;menu();
+async function loadState(){try{S=await get('/api/state');render()}catch(e){}}
+async function loadNeu(){try{NL=(await get('/api/neu')).liste;renderInfo()}catch(e){}}
+get('/api/settings').then(s=>{if(s.discover)DISC=s.discover;renderInfo()}).catch(()=>{});
+loadState();loadNeu();setInterval(loadState,3000);setInterval(loadNeu,10000);
+</script></body></html>
+"""
 
 
 class H(BaseHTTPRequestHandler):
@@ -1296,14 +1394,16 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/sw.js":
                 return self.send(200, SW_JS, "text/javascript")
             if SETUP["offen"] and not TOKEN:
-                if u.path == "/":
+                if u.path in ("/", "/m"):
                     return self.send(200, login_page(True), "text/html; charset=utf-8")
                 return self.send(401, json.dumps({"fehler": "Erst den Zugangscode festlegen"}))
             if not self.auth():
-                if u.path == "/":
+                if u.path in ("/", "/m"):
                     return self.send(200, login_page(False, "Falscher Zugangscode" if "ipm_t" in (self.headers.get("Cookie") or "") else ""),
                                      "text/html; charset=utf-8")
                 return self.send(401, json.dumps({"fehler": "Nicht angemeldet"}))
+            if u.path == "/m":
+                return self.send(200, MOBILE_HTML, "text/html; charset=utf-8")
             if u.path == "/":
                 extra = {}
                 if q.get("t"):
@@ -1381,6 +1481,11 @@ class H(BaseHTTPRequestHandler):
                     cfg["devices"] = [d for d in cfg["devices"] if d["ip"] != b.get("ip")]
                     state.pop(b.get("ip"), None)
                     save_cfg()
+            elif u.path == "/api/ack":                       # Blinken beenden: Geraet wurde gesehen
+                with LOCK:
+                    for ip_, st_ in state.items():
+                        if b.get("all") or ip_ == b.get("ip"):
+                            st_["blink"] = False
             elif u.path == "/api/rename":
                 with LOCK:
                     for d in cfg["devices"]:

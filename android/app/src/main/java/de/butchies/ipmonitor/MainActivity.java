@@ -14,6 +14,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.AlphaAnimation;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -49,6 +50,8 @@ public class MainActivity extends Activity {
     private Button swAway;
     private String mode = "home";
     private boolean pageOk;
+    private TextView gear;
+    private String baseUrl = "";
 
     @Override
     protected void onCreate(Bundle b) {
@@ -128,11 +131,33 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         web.setBackgroundColor(BG);
+        web.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void settings() {
+                runOnUiThread(new Runnable() {
+                    public void run() { showLogin(""); }
+                });
+            }
+        }, "IPMApp");
         CookieManager.getInstance().setAcceptCookie(true);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView v, String url) {
                 if (pageOk) v.setVisibility(View.VISIBLE);
+                // Auf der neuen Startseite (/m) gibt es den Eintrag im Menue; sonst bleibt das Zahnrad
+                if (gear != null) {
+                    String path = android.net.Uri.parse(url).getPath();
+                    gear.setVisibility("/m".equals(path) ? View.GONE : View.VISIBLE);
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView v, WebResourceRequest r, android.webkit.WebResourceResponse resp) {
+                // Aelterer Server ohne Startseite /m: normale Oberflaeche laden
+                if (r.isForMainFrame() && resp.getStatusCode() == 404 && r.getUrl().getPath() != null
+                        && r.getUrl().getPath().equals("/m") && !baseUrl.isEmpty()) {
+                    v.loadUrl(baseUrl);
+                }
             }
 
             @Override
@@ -179,6 +204,7 @@ public class MainActivity extends Activity {
 
     private void buildGear() {
         TextView g = text("\u2699", 20, Color.WHITE, false);
+        gear = g;
         g.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
@@ -341,7 +367,8 @@ public class MainActivity extends Activity {
             cm.flush();
         } catch (Exception ignored) {
         }
-        web.loadUrl(u);
+        baseUrl = u;
+        web.loadUrl(u + "m");
     }
 
     @Override
