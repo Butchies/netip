@@ -587,6 +587,8 @@ class SidePanel(ctk.CTkFrame):
         self.dot.pack(side="left", padx=(0, 8))
         self.title = label(head, "", 19, "bold", anchor="w")
         self.title.pack(side="left", fill="x", expand=True)
+        ctk.CTkButton(head, text="✕", width=30, height=28, corner_radius=14, font=font(13, "bold"), fg_color="white",
+                      hover_color=C["sky2"], text_color=C["blue2"], command=page.close_panel).pack(side="right", padx=(8, 0))
         self.chip = ctk.CTkLabel(head, text="", width=56, height=26, corner_radius=13, font=font(12, "bold"))
         self.chip.pack(side="right")
         self.sub = label(self, "", 12, color=C["mu"], anchor="w")
@@ -716,26 +718,27 @@ class HomePage(ctk.CTkFrame):
         mid.grid_rowconfigure(0, weight=1)
         left = ctk.CTkFrame(mid, fg_color="white", corner_radius=16, border_width=1, border_color=C["line"])
         left.grid(row=0, column=0, sticky="nsew", padx=(6, 8))
+        head = ctk.CTkFrame(left, fg_color=C["sky"], corner_radius=10, height=36)
+        head.pack(fill="x", padx=10, pady=(10, 0))
+        head.pack_propagate(False)
+        ctk.CTkFrame(head, width=26, height=1, fg_color="transparent").pack(side="left")
+        for t, w in (("Name", COLS[1]), ("IP", COLS[2]), ("Status", COLS[3]), ("Online gegangen", COLS[4]), ("Offline-Dauer", COLS[5])):
+            label(head, t, 12, "bold", C["blue2"], anchor="w", width=w).pack(side="left", padx=(0, 0))
         bar = ctk.CTkFrame(left, fg_color="transparent")
-        bar.pack(fill="x", padx=14, pady=(10, 4))
+        bar.pack(fill="x", padx=14, pady=(6, 2))
         label(bar, "Sortieren nach:", 12, "bold", C["mu"]).pack(side="left", padx=(0, 8))
         self.sbtn = {}
         for s in self.SORTS:
             b = ctk.CTkButton(bar, text=s, width=70, height=28, corner_radius=14, font=font(12, "bold"), command=lambda s=s: self.set_sort(s))
             b.pack(side="left", padx=3)
             self.sbtn[s] = b
-        head = ctk.CTkFrame(left, fg_color=C["sky"], corner_radius=10, height=36)
-        head.pack(fill="x", padx=10, pady=(2, 4))
-        head.pack_propagate(False)
-        ctk.CTkFrame(head, width=26, height=1, fg_color="transparent").pack(side="left")
-        for t, w in (("Name", COLS[1]), ("IP", COLS[2]), ("Status", COLS[3]), ("Online gegangen", COLS[4]), ("Offline-Dauer", COLS[5])):
-            label(head, t, 12, "bold", C["blue2"], anchor="w", width=w).pack(side="left", padx=(0, 0))
         self.scroll = ctk.CTkScrollableFrame(left, fg_color="transparent", corner_radius=0,
                                              scrollbar_button_color=C["sky2"], scrollbar_button_hover_color=C["blue"])
         self.scroll.pack(fill="both", expand=True, padx=(6, 2), pady=(0, 8))
         self.list = RowList(self.scroll, lambda p, d: HomeRow(p, d, self), "Noch keine Geräte. Über das Menü „Geräte verwalten“ eintragen oder das Netz scannen.", 0)
         self.panel = SidePanel(mid, self)
         self.panel.grid(row=0, column=1, sticky="ns", padx=(0, 6))
+        self.panel.grid_remove()
         # Funk / Bluetooth - Streifen
         self.funk = ctk.CTkFrame(self, fg_color=C["sky"], corner_radius=16, border_width=1, border_color=C["line"])
         self.funk.grid(row=3, column=0, sticky="ew", padx=6, pady=(8, 0))
@@ -782,7 +785,11 @@ class HomePage(ctk.CTkFrame):
         self.refresh()
 
     def select(self, ip):
-        self.sel = ip
+        self.sel = None if ip == self.sel else ip       # nochmal klicken = Seitenfenster zu
+        self.refresh()
+
+    def close_panel(self):
+        self.sel = None
         self.refresh()
 
     def _sorted(self, devs):
@@ -804,13 +811,16 @@ class HomePage(ctk.CTkFrame):
         self.chips["EIN"].configure(text=f"{sum(1 for d in devs if d['status'] == 'EIN')} EIN")
         self.chips["AUS"].configure(text=f"{sum(1 for d in devs if d['status'] == 'AUS')} AUS")
         self.list.sync(self._sorted(devs), lambda d: d["ip"])
-        if devs and (self.sel is None or not any(d["ip"] == self.sel for d in devs)):
-            self.sel = self._sorted(devs)[0]["ip"]
+        if self.sel and not any(d["ip"] == self.sel for d in devs):
+            self.sel = None
         for ip, r in self.list.rows.items():
             r.mark_selected(ip == self.sel)
         cur = next((d for d in devs if d["ip"] == self.sel), None)
         if cur:
+            self.panel.grid()
             self.panel.show(cur, st.get("log") or [], D.get("neu") or [])
+        else:
+            self.panel.grid_remove()
         al = len(self.app.alarms)
         if al:
             self.banner_lbl.configure(text=f"⚠  {al} Gerät{'e' if al > 1 else ''} mit hoher Priorität offline – der Alarmton wiederholt sich")
