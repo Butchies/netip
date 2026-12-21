@@ -79,12 +79,24 @@ def info_on(d):
     return bool(d) and d.get("meldung") == "ja" and d.get("prio", "normal") != "aus"
 
 
+def ssl_ctx():
+    """HTTPS-Pruefung bleibt an; auf NAS-Geraeten liegt das Zertifikatspaket nicht am Standardort."""
+    import ssl
+    for p in ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt", "/usr/local/modules/python39/ssl/cert.pem"):
+        if os.path.isfile(p):
+            try:
+                return ssl.create_default_context(cafile=p)
+            except Exception:
+                pass
+    return ssl.create_default_context()
+
+
 def selfupdate():
     """Neue Programmdateien aus dem letzten GitHub-Release holen und ersetzen (nur *.py im app-Ordner)."""
     import io
     import tarfile
     url = "https://github.com/Butchies/netip/releases/latest/download/ipmonitor-nas-ordner.tar.gz"
-    data = urllib.request.urlopen(url, timeout=90).read()
+    data = urllib.request.urlopen(url, timeout=90, context=ssl_ctx()).read()
     base = os.path.dirname(os.path.abspath(__file__))
     pre, n, neu = "ipmonitor/app/", 0, {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
@@ -125,7 +137,7 @@ def push_event(title, text, prio, tags="bell"):
                            "tags": [t for t in tags.split(",") if t]}).encode("utf-8")
         req = urllib.request.Request(n["server"].rstrip("/") + "/", data=body,
                                      headers={"Content-Type": "application/json"}, method="POST")
-        urllib.request.urlopen(req, timeout=8).read()
+        urllib.request.urlopen(req, timeout=8, context=ssl_ctx()).read()
     except Exception:
         pass
 state = {}      # ip -> dict
