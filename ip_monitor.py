@@ -1507,6 +1507,7 @@ class WohnungPage(Page):
         self.scan_t, self.sweep0, self.moving, self.has_neu = None, time.time(), False, False
         self.calib, self.ncal = {"ble": 1.0, "wlan": 1.0}, {"ble": 0, "wlan": 0}
         self.last_scan_local, self._sec = time.time(), 0
+        self.meas, self.mhover = None, None
         self.dirty, self.saved_at, self.ph = False, None, None
         self.csig = None
         row = ctk.CTkFrame(self.body, fg_color="transparent")
@@ -1563,6 +1564,8 @@ class WohnungPage(Page):
         self.cv.bind("<ButtonRelease-1>", self.up)
         self.cv.bind("<Button-3>", self.rclick)
         self.cv.bind("<Double-Button-1>", self.dbl)
+        self.cv.bind("<Motion>", self.hover)
+        self.cv.bind("<Escape>", lambda e: self.meas_cancel())
         self.cv.bind("<MouseWheel>", self.wheel)
         self.cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.2))
         self.cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.2))
@@ -1661,6 +1664,74 @@ class WohnungPage(Page):
                                 "Türen": "Klick auf eine Wand = Tür setzen (waagerecht). Klick auf eine Tür = drehen. Rechtsklick = löschen."}[self.mode.get()])
 
     # ---- Zoomen und Verschieben
+    # ---- Einmessen: Standort eines Geräts anklicken, daraus wird die Reichweite abgeglichen
+    def meas_start(self, key):
+        fd = self.funk_by().get(key)
+        pc = self.fixed("pc")
+        if not pc:
+            self.app.toast("Einmessen braucht den PC-Punkt – links „PC mit Bluetooth-Modul“ ankreuzen", True)
+            return
+        if not fd or not fd.get("in_range") or fd.get("rssi") is None:
+            self.app.toast("Das Gerät ist gerade nicht in Reichweite – zum Einmessen braucht es ein aktuelles Signal", True)
+            return
+        if not any(q.get("key") == key for q in self.plan["marks"]):
+            self.focus_funk(fd)
+        self.meas, self.mhover = key, None
+        self.cv.configure(cursor="crosshair")
+        self.cv.focus_set()
+        self.info.configure(text=f"📏 Einmessen: {fd['anzeige']}\nFahre über die Karte und klicke dorthin, wo das Gerät wirklich steht. Rechtsklick oder Esc bricht ab.")
+        self.draw()
+
+    def meas_cancel(self):
+        self.meas, self.mhover = None, None
+        self.cv.configure(cursor="")
+        self.cv.delete("meas")
+
+    def meas_draw(self):
+        cv = self.cv
+        cv.delete("meas")
+        fd = self.funk_by().get(self.meas)
+        pc = self.fixed("pc")
+        if not (self.meas and fd and pc and self.mhover):
+            return
+        est = funk.schaetze_entfernung(fd["rssi"], fd["typ"]) if fd.get("rssi") is not None else None
+        if not est:
+            return
+        a, b = self.px(pc["x"], pc["y"])
+        s = self.geo()[0]
+        mx, my = self.mt(*self.mhover)
+        tru = math.hypot(mx - pc["x"], my - pc["y"])
+        rr = est * s
+        cv.create_oval(a - rr, b - rr, a + rr, b + rr, outline="#7A5CFF", dash=(5, 4), width=2, tags="meas")
+        cv.create_line(a, b, self.mhover[0], self.mhover[1], fill=C["blue"], width=2, tags="meas")
+        f = tru / est if tru > 0.3 else 1.0
+        t = f"Abstand zum PC: {tru:.1f} m\nSignal sagt: {est:.1f} m  (lila Ring)\n→ Faktor {f:.2f}"
+        x0, y0 = self.mhover[0] + 14, self.mhover[1] + 14
+        cv.create_rectangle(x0 - 4, y0 - 3, x0 + 190, y0 + 46, fill="white", outline=C["blue"], tags="meas")
+        cv.create_text(x0, y0, anchor="nw", text=t, fill=C["ink"], font=(K.FONT, 9, "bold"), tags="meas")
+
+    def hover(self, e):
+        if self.meas:
+            self.mhover = (e.x, e.y)
+            self.meas_draw()
+
+    def meas_place(self, e):
+        key = self.meas
+        m = next((q for q in self.plan["marks"] if q.get("key") == key), None)
+        if not m:
+            self.meas_cancel()
+            return
+        mx, my = self.mt(e.x, e.y)
+        m["x"], m["y"], m["pin"] = round(mx, 2), round(my, 2), True
+        self.meas_cancel()
+        self.wsig = None
+        self.save()
+        self.calibrate()
+        typ = "ble" if m["kind"] == "ble" else "wlan"
+        self.app.toast(f"Eingemessen – Abgleichfaktor {self.calib[typ]:.2f} für alle {'Bluetooth' if typ == 'ble' else 'WLAN'}-Geräte. Das Gerät ist jetzt angepinnt.")
+        self.show_info(m)
+        self.draw()
+
     def radar_now(self):
         """Sofort eine Radar-Runde und ein neuer Suchlauf des PCs."""
         self.sweep0 = time.time()
@@ -1758,7 +1829,7 @@ class WohnungPage(Page):
 
     def mpos(self, m, fd=None):
         """Position (Meter) einer Markierung. Bluetooth sitzt auf dem Ring um den PC."""
-        if m["kind"] != "ble" or m.get("pin"):
+        if not self.free(m):
             return m.get("x"), m.get("y")
         pc = self.fixed("pc")
         if not pc:
@@ -1767,21 +1838,28 @@ class WohnungPage(Page):
         if d is None:
             d = m.get("d") or math.hypot(m.get("x", pc["x"] + 2) - pc["x"], m.get("y", pc["y"]) - pc["y"]) or 2.0
             m["d"] = round(d, 2)
+        rm = self.rmax(pc)
+        far = d > rm                                           # weiter weg als die Wohnung groß ist: am Rand des Radars anzeigen
+        if far:
+            d = rm
         if "ang" not in m:
             if "x" in m and "y" in m:
                 m["ang"] = math.degrees(math.atan2(m["y"] - pc["y"], m["x"] - pc["x"])) % 360
             else:
-                m["ang"] = self.best_angle(pc, d)
-        elif not self.inside(pc["x"] + d * math.cos(math.radians(m["ang"])), pc["y"] + d * math.sin(math.radians(m["ang"]))):
+                m["ang"] = random.uniform(0, 360) if far else self.best_angle(pc, d)
+        elif not far and not self.inside(pc["x"] + d * math.cos(math.radians(m["ang"])), pc["y"] + d * math.sin(math.radians(m["ang"]))):
             m["ang"] = self.best_angle(pc, d, m["ang"])
         da = m.setdefault("da", m["ang"])
         return pc["x"] + d * math.cos(math.radians(da)), pc["y"] + d * math.sin(math.radians(da))
+
+    def rmax(self, pc):
+        return max([math.hypot(r["x"] + dx - pc["x"], r["y"] + dy - pc["y"]) for r in self.plan["rooms"] for dx in (0, r["w"]) for dy in (0, r["h"])] + [3.0]) + 0.6
 
     def animate(self):
         """Bluetooth-Geraete gleiten nach jedem Suchlauf sanft auf ihre neue geschaetzte Position."""
         mv = False
         for m in self.plan["marks"]:
-            if m["kind"] == "ble" and "ang" in m and not m.get("pin"):
+            if self.free(m) and "ang" in m:
                 df = angdiff(m["ang"], m.get("da", m["ang"]))
                 if abs(df) > 0.6:
                     m["da"] = (m.get("da", m["ang"]) + df * 0.22) % 360
@@ -1799,9 +1877,12 @@ class WohnungPage(Page):
             return
         for m in self.plan["marks"]:
             fd = fb.get(m.get("key"))
-            if m["kind"] != "ble" or m.get("pin") or not (fd and fd.get("in_range")) or "ang" not in m:
+            if not self.free(m) or not (fd and fd.get("in_range")) or "ang" not in m:
                 continue
             d = self.dist_of(m, fd) or 2.0
+            if d > self.rmax(pc):
+                m["ang"] = (m["ang"] + random.uniform(-35, 35)) % 360
+                continue
             for _ in range(14):
                 a = (m["ang"] + random.uniform(-35, 35)) % 360
                 if self.inside(pc["x"] + d * math.cos(math.radians(a)), pc["y"] + d * math.sin(math.radians(a))):
@@ -1809,6 +1890,21 @@ class WohnungPage(Page):
                     break
             else:
                 m["ang"] = self.best_angle(pc, d, m["ang"])
+
+    def bound(self, m):
+        """WLAN-Netz des eigenen Routers (FRITZ!…): geht vom Router aus und steht als Kästchen dort. Alle anderen Netze sind freilaufend."""
+        return m.get("router") if m.get("router") is not None else "fritz" in (m.get("label") or "").lower()
+
+    def free(self, m):
+        """Freilaufend = wird vom Radar geschätzt und bewegt sich mit jedem Suchlauf (nicht angepinnt)."""
+        return not m.get("pin") and (m["kind"] == "ble" or (m["kind"] == "wlan" and not self.bound(m)))
+
+    def toggle_bound(self, m):
+        m["router"] = not self.bound(m)
+        for k in ("ang", "da", "x", "y", "d"):
+            m.pop(k, None)
+        self.save()
+        self.draw()
 
     def wlan_marks(self):
         return [m for m in self.plan["marks"] if m["kind"] == "wlan"]
@@ -1852,13 +1948,13 @@ class WohnungPage(Page):
             a, b = self.px(pc["x"], pc["y"])
             for m in self.plan["marks"]:
                 fd = fb.get(m.get("key"))
-                if m["kind"] != "ble" or not fd or not fd.get("in_range"):
+                if not self.free(m) or not fd or not fd.get("in_range"):
                     continue
                 d = self.dist_of(m, fd)
                 if not d:
                     continue
                 rr = d * s
-                col = self.RINGCOL["ble"]
+                col = self.RINGCOL[m["kind"]]
                 cv.create_oval(a - rr, b - rr, a + rr, b + rr, outline=mix(col, "#FFFFFF", 0.7), dash=(3, 5), width=1)
                 ok = self.arcs_ok(pc, d)
                 for i, v in enumerate(ok):
@@ -1866,7 +1962,7 @@ class WohnungPage(Page):
                         cv.create_arc(a - rr, b - rr, a + rr, b + rr, start=-(i * 5) - 5, extent=5.5, style="arc", outline=mix(col, "#FFFFFF", 0.35), width=3)
         # feste Punkte, Bluetooth, IP-Geraete
         for m in self.plan["marks"]:
-            if m["kind"] == "wlan" and not m.get("pin"):
+            if m["kind"] == "wlan" and not m.get("pin") and self.bound(m):
                 continue
             fd = fb.get(m.get("key"))
             mx, my = self.mpos(m, fd)
@@ -1900,7 +1996,7 @@ class WohnungPage(Page):
                 cv.create_oval(px_ - 16, py_ - 16, px_ + 16, py_ + 16, outline=C["warn"], width=3, tags="mk")
                 cv.create_text(px_ + 18, py_ - 16, text="NEU", anchor="w", fill=C["warn"], font=(K.FONT, 9, "bold"), tags="mk")
         # WLAN-Netze: gehen vom Fritzbox-Router aus
-        nets = [(m, fb.get(m.get("key"))) for m in self.wlan_marks() if not m.get("pin")]
+        nets = [(m, fb.get(m.get("key"))) for m in self.wlan_marks() if not m.get("pin") and self.bound(m)]
         r1 = self.fixed("r1")
         if nets and not r1:
             cv.create_text(W / 2, H - 28, text="WLAN-Netze gehen vom Router aus – bitte „Router Fritzbox“ links ankreuzen und platzieren.", fill=C["warn"], font=(K.FONT, 10, "bold"), tags="mk")
@@ -1932,9 +2028,11 @@ class WohnungPage(Page):
         except tk.TclError:
             pass
         cv.create_text(W - 10, H - 10, anchor="se", text="1 Kästchen = 1 m  ·  nur ungefähre Maße", fill=C["mu"], font=(K.FONT, 9))
-        if not pc and any(m["kind"] == "ble" for m in self.plan["marks"]):
+        if not pc and any(self.free(m) for m in self.plan["marks"]):
             cv.create_text(W / 2, 16, text="Bluetooth geht vom PC aus – bitte „PC mit Bluetooth-Modul“ links ankreuzen und platzieren.", fill=C["warn"], font=(K.FONT, 10, "bold"))
         self.frame(True)
+        if self.meas:
+            self.meas_draw()
 
     # ---- Zeichnen (bewegter Teil): echtes Radar mit Nachleuchten
     def frame(self, force=False):
@@ -2009,7 +2107,7 @@ class WohnungPage(Page):
         # Treffer: leuchten auf, wenn der Strahl sie ueberstreicht, und verblassen danach
         for m in self.plan["marks"]:
             fd = fb.get(m.get("key"))
-            if m["kind"] != "ble" or not (fd and fd.get("in_range")):
+            if not self.free(m) or not (fd and fd.get("in_range")):
                 continue
             mx, my = self.mpos(m, fd)
             if mx is None:
@@ -2029,7 +2127,7 @@ class WohnungPage(Page):
                 self.found.pop(key, None)
                 continue
             m = next((q for q in self.plan["marks"] if q.get("key") == key), None)
-            if not m or m["kind"] != "ble":
+            if not m or not self.free(m):
                 continue
             mx, my = self.mpos(m, fb.get(key))
             if mx is None:
@@ -2053,7 +2151,7 @@ class WohnungPage(Page):
             fd = fb.get(m.get("key"))
             if not fd or not fd.get("neu"):
                 continue
-            if m["kind"] == "wlan" and not m.get("pin"):
+            if m["kind"] == "wlan" and not m.get("pin") and self.bound(m):
                 for x0, y0, x1, y1, q in self.boxes:
                     if q is m:
                         self.cv.create_rectangle(x0 - 3, y0 - 3, x1 + 3, y1 + 3, outline=C["warn"], width=4, tags="dyn")
@@ -2066,7 +2164,7 @@ class WohnungPage(Page):
     # ---- Treffer suchen
     def hit_mark(self, e):
         for m in reversed(self.plan["marks"]):
-            if m["kind"] == "wlan" and not m.get("pin"):
+            if m["kind"] == "wlan" and not m.get("pin") and self.bound(m):
                 continue
             x, y = self.mpos(m, self.funk_by().get(m.get("key")))
             if x is None:
@@ -2097,10 +2195,10 @@ class WohnungPage(Page):
             if fd.get("in_range"):
                 p_, w_, _ = self.qual(fd["rssi"])
                 t = f"{m['label']}\n{typ} · {fd['rssi']} dBm · {self.dtext(fd['rssi'], fd['typ'])} vom PC\nSignalqualität {p_} % ({w_}) – daraus wird die Reichweite berechnet"
-                if m["kind"] == "ble" and "ang" in m:
+                if self.free(m) and "ang" in m:
                     t += f"\nGeschätzte Richtung: {compass(m['ang'])}" + " (aus dem Grundriss geschätzt, neu bei jedem Suchlauf)"
-                if m["kind"] == "wlan":
-                    t += "\nGeht vom Fritzbox-Router aus"
+                if m["kind"] == "wlan" and not m.get("pin"):
+                    t += "\nGeht vom Fritzbox-Router aus" if self.bound(m) else "\nFreilaufend – wird vom Radar geschätzt und bewegt sich mit jedem Suchlauf"
             else:
                 t = f"{m['label']}\n{typ} · außer Reichweite" + (" · zuletzt gesehen " + time.strftime("%d.%m. %H:%M", time.localtime(fd["last"])) + " ca. " + self.dtext(fd.get("best", -80), fd["typ"]) + " vom PC" if fd.get("last") else "")
             t += f"\nMAC {fd.get('mac', '')}" + (f" · {fd['vendor']}" if fd.get("vendor") else "") + (f" · Kanal {fd['kanal']}" if fd.get("kanal") else "")
@@ -2123,6 +2221,8 @@ class WohnungPage(Page):
                 button(self.act_fr, "Nicht mehr überwachen", lambda: do("watch", False), "soft", height=30).pack(fill="x", pady=2)
             else:
                 button(self.act_fr, "👁 Überwachen", lambda: do("watch", True), "primary", height=30).pack(fill="x", pady=2)
+            if fd.get("in_range"):
+                button(self.act_fr, "📏 Einmessen (Standort anklicken)", lambda: self.meas_start(fd["key"]), "primary", height=30).pack(fill="x", pady=2)
             button(self.act_fr, "📌 Pin lösen" if m.get("pin") else "📌 Anpinnen (Wegpunkt)", lambda: self.pin_toggle(fd["key"]), "soft", height=30).pack(fill="x", pady=2)
             button(self.act_fr, "🗑 Verwerfen", lambda: do("vergessen", None, True), "danger", height=30).pack(fill="x", pady=2)
 
@@ -2224,6 +2324,10 @@ class WohnungPage(Page):
                 mn.add_command(label="Nicht mehr überwachen", command=lambda: self.funk_do(fd, "watch", False))
             else:
                 mn.add_command(label="👁  Überwachen", command=lambda: self.funk_do(fd, "watch", True))
+            if fd.get("in_range"):
+                mn.add_command(label="📏  Einmessen (Standort anklicken)", command=lambda: self.meas_start(fd["key"]))
+            if m["kind"] == "wlan" and not m.get("pin"):
+                mn.add_command(label=("Frei bewegen statt am Router" if self.bound(m) else "Vom Router ausgehend anzeigen"), command=lambda: self.toggle_bound(m))
             mn.add_command(label=("📌  Pin lösen" if m.get("pin") else "📌  Anpinnen (fester Wegpunkt)"), command=lambda: self.pin_toggle(fd["key"]))
             mn.add_command(label="🗑  Verwerfen", command=lambda: self.funk_do(fd, "vergessen", None, True))
         mn.add_separator()
@@ -2245,11 +2349,13 @@ class WohnungPage(Page):
     def down(self, e):
         md = self.mode.get()
         self.drag = None
+        if self.meas:
+            return self.meas_place(e)
         if md == "Markieren":
             m = self.hit_mark(e)
             if m:
                 self.show_info(m)
-                if m["kind"] != "wlan" or m.get("pin"):
+                if m["kind"] != "wlan" or m.get("pin") or not self.bound(m):
                     self.drag = ("mark", m)
             else:
                 self.pan_start(e)                       # auf leerer Fläche ziehen = Karte verschieben
@@ -2281,7 +2387,7 @@ class WohnungPage(Page):
         k = self.drag[0]
         if k == "mark":
             m = self.drag[1]
-            if m["kind"] == "ble" and self.fixed("pc") and not m.get("pin"):
+            if self.free(m) and self.fixed("pc"):
                 pc = self.fixed("pc")
                 m["ang"] = m["da"] = math.degrees(math.atan2(my - pc["y"], mx - pc["x"])) % 360     # nur die Richtung, die Entfernung kommt vom Signal
             else:
@@ -2308,6 +2414,8 @@ class WohnungPage(Page):
         self.draw()
 
     def rclick(self, e):
+        if self.meas:
+            return self.meas_cancel()
         md = self.mode.get()
         if md == "Markieren":
             m = self.hit_mark(e)
