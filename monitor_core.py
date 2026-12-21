@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 import funk as funkmod
 import geraet_auslesen as ga
 
-VERSION = "2.0.19"
+VERSION = "2.1.0"
 HOST, PORT = "127.0.0.1", 8766
 TOKEN = ""                      # leer = kein Passwortschutz (nur fuer lokalen Betrieb gedacht)
 DATA_DIR = os.environ.get("IPM_DATA") or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
@@ -77,6 +77,41 @@ def alert_for(d):
 def info_on(d):
     """True, wenn fuer dieses Geraet die Info (Meldung/Push/Blinken) ausdruecklich eingeschaltet ist."""
     return bool(d) and d.get("meldung") == "ja" and d.get("prio", "normal") != "aus"
+
+
+def selfupdate():
+    """Neue Programmdateien aus dem letzten GitHub-Release holen und ersetzen (nur *.py im app-Ordner)."""
+    import io
+    import tarfile
+    url = "https://github.com/Butchies/netip/releases/latest/download/ipmonitor-nas-ordner.tar.gz"
+    data = urllib.request.urlopen(url, timeout=90).read()
+    base = os.path.dirname(os.path.abspath(__file__))
+    pre, n, neu = "ipmonitor/app/", 0, {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            nm = m.name
+            if m.isfile() and nm.startswith(pre) and nm.endswith(".py") and "/" not in nm[len(pre):] and m.size < 3000000:
+                body = tf.extractfile(m).read()
+                compile(body, nm, "exec")                  # kaputte Dateien nie uebernehmen
+                neu[os.path.basename(nm)] = body
+    if "monitor_core.py" not in neu:
+        raise RuntimeError("Paket unvollstaendig")
+    for fn, body in neu.items():
+        tmp = os.path.join(base, fn + ".neu")
+        with open(tmp, "wb") as f:
+            f.write(body)
+        os.replace(tmp, os.path.join(base, fn))
+        n += 1
+    return n
+
+
+def restart_self():
+    time.sleep(1.5)
+    try:
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    except Exception:
+        os._exit(3)
+
 
 
 def push_event(title, text, prio, tags="bell"):
@@ -1301,7 +1336,7 @@ main{display:flex;gap:12px;padding:12px;flex-wrap:wrap}.p{background:#fff;border
 select{width:100%;padding:8px;border-radius:10px;border:1px solid #DCE6F7;margin-bottom:8px}label{display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px}#fl{max-height:230px;overflow:auto}.h{color:#5B6B86;font-size:12px;margin:6px 0}
 #w{flex:1;min-width:300px}canvas{background:#fff;border:1px solid #DCE6F7;border-radius:16px;width:100%;touch-action:none}</style></head><body>
 <header><a href="/m">‹ Geräte</a><h1>Wohnung</h1></header><main><div class="p"><select id="v"></select><div class="seg" id="md"><button class="on" data-m="m">Markieren</button><button data-m="z">Zimmer</button><button data-m="t">Türen</button></div><div class="h" id="hl"></div><div id="mi" class="h" style="color:#0F1F3D"></div>
-<h3>Feste Punkte</h3><div id="fx"></div><h3>WLAN / Bluetooth in Reichweite</h3><div id="fl"></div><button class="b r" id="cm">Alle Markierungen entfernen</button></div><div id="w"><canvas id="c" width="900" height="760"></canvas></div></main>
+<label><input type="checkbox" id="rad" checked> Radar-Effekt</label><h3>Feste Punkte</h3><div id="fx"></div><h3>WLAN / Bluetooth in Reichweite</h3><div id="fl"></div><button class="b r" id="cm">Alle Markierungen entfernen</button></div><div id="w"><canvas id="c" width="900" height="760"></canvas></div></main>
 <script>
 const V=__VORLAGEN__;let P={rooms:[],doors:[],marks:[]},mode='m',drag=null,F=[];const $=s=>document.querySelector(s),cv=$('#c'),x=cv.getContext('2d');
 const FIX=[['pc','PC mit Bluetooth-Modul','#1E9E5A'],['r1','Router Fritzbox','#F59E0B'],['r2','Router Internet-Hub','#E07B00']];
@@ -1310,13 +1345,15 @@ function save(){fetch('/api/wohnung',{method:'POST',body:JSON.stringify(P)})}
 function geo(){let mw=Math.max(8.5,...P.rooms.map(r=>r.x+r.w))+1,mh=Math.max(7.5,...P.rooms.map(r=>r.y+r.h))+1,s=Math.min((cv.width-40)/mw,(cv.height-40)/mh);return s}
 const px=(a,s)=>20+a*s,mt=(p,s)=>(p-20)/s,sn=(v,t=.1)=>Math.round(v/t)*t;
 function dist(f){if(f.rssi==null)return 0;const r=f.typ==='wlan'?-40:-59;return Math.max(.3,Math.min(99,Math.pow(10,(r-f.rssi)/27)))}
+let RAD=true;function sweep_(s){if(!RAD)return;const o=P.marks.find(m=>m.kind==='r1')||P.marks.find(m=>m.kind==='pc'),[cx,cy]=o?[o.x,o.y]:cen(),a=px(cx,s),b=px(cy,s),ang=(Date.now()/3000%1)*Math.PI*2,R=Math.max(cv.width,cv.height);const g=x.createRadialGradient(a,b,0,a,b,R*.6);g.addColorStop(0,'rgba(47,107,255,.28)');g.addColorStop(1,'rgba(47,107,255,0)');x.fillStyle=g;x.beginPath();x.moveTo(a,b);x.arc(a,b,R,ang-.7,ang);x.closePath();x.fill();x.strokeStyle='rgba(47,107,255,.55)';x.lineWidth=2;x.beginPath();x.moveTo(a,b);x.lineTo(a+Math.cos(ang)*R,b+Math.sin(ang)*R);x.stroke();for(let i=1;i<=4;i++){x.strokeStyle='rgba(47,107,255,'+(.22-.04*i)+')';x.lineWidth=1.5;x.beginPath();x.arc(a,b,i*2*s,0,7);x.stroke()}}
 function draw(){const s=geo();x.clearRect(0,0,cv.width,cv.height);x.strokeStyle='#EEF3FB';x.lineWidth=1;for(let i=0;px(i,s)<cv.width;i++){x.beginPath();x.moveTo(px(i,s),0);x.lineTo(px(i,s),cv.height);x.stroke()}for(let i=0;px(i,s)<cv.height;i++){x.beginPath();x.moveTo(0,px(i,s));x.lineTo(cv.width,px(i,s));x.stroke()}
  x.textAlign='center';for(const r of P.rooms){x.fillStyle=/Balkon/.test(r.n)?'#EEF6EE':'#F6F9FF';x.strokeStyle='#1E4FD8';x.lineWidth=3;x.fillRect(px(r.x,s),px(r.y,s),r.w*s,r.h*s);x.strokeRect(px(r.x,s),px(r.y,s),r.w*s,r.h*s);x.fillStyle='#0F1F3D';x.font='bold 13px system-ui';x.fillText(r.n,px(r.x+r.w/2,s),px(r.y,s)+18);x.fillStyle='#5B6B86';x.font='10px system-ui';x.fillText(r.w.toFixed(1)+' × '+r.h.toFixed(1)+' m · ca. '+(r.w*r.h).toFixed(0)+' m²',px(r.x+r.w/2,s),px(r.y,s)+33)}
  for(const d of P.doors){const a=px(d.x,s),b=px(d.y,s),L=.9*s;x.strokeStyle='#fff';x.lineWidth=7;x.beginPath();if(d.o==='h'){x.moveTo(a,b);x.lineTo(a+L,b)}else{x.moveTo(a,b);x.lineTo(a,b+L)}x.stroke();x.strokeStyle='#F59E0B';x.lineWidth=2;x.beginPath();if(d.o==='h'){x.arc(a,b,L,0,Math.PI/2);x.moveTo(a,b);x.lineTo(a,b+L)}else{x.arc(a,b,L,1.5*Math.PI,2*Math.PI);x.moveTo(a,b);x.lineTo(a+L,b)}x.stroke()}
  const fb={};F.forEach(f=>fb[f.key]=f);for(const m of P.marks){const a=px(m.x,s),b=px(m.y,s),col={pc:'#1E9E5A',r1:'#F59E0B',r2:'#E07B00',wlan:'#2F6BFF',ble:'#7A5CFF'}[m.kind]||'#2F6BFF',f=fb[m.key];
   if(f&&f.in_range){const rr=dist(f)*s;x.setLineDash([5,5]);x.strokeStyle=col+'88';x.lineWidth=2;x.beginPath();x.arc(a,b,rr,0,7);x.stroke();x.setLineDash([])}
   x.fillStyle=col;x.strokeStyle='#fff';x.lineWidth=2;if(['pc','r1','r2'].includes(m.kind)){x.fillRect(a-12,b-12,24,24);x.strokeRect(a-12,b-12,24,24)}else{x.beginPath();x.arc(a,b,10,0,7);x.fill();x.stroke()}
-  x.fillStyle='#fff';x.font='bold 9px system-ui';x.fillText({pc:'PC',r1:'R1',r2:'R2',wlan:'W',ble:'B'}[m.kind]||'?',a,b+3);x.fillStyle='#0F1F3D';x.font='bold 11px system-ui';x.fillText((m.label||'').slice(0,26),a,b+26)}}
+  x.fillStyle='#fff';x.font='bold 9px system-ui';x.fillText({pc:'PC',r1:'R1',r2:'R2',wlan:'W',ble:'B'}[m.kind]||'?',a,b+3);x.fillStyle='#0F1F3D';x.font='bold 11px system-ui';x.fillText((m.label||'').slice(0,26),a,b+26)}sweep_(s)}
+setInterval(()=>{if(!drag)draw()},80);
 function pos(e){const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height]}
 const hitM=(p)=>[...P.marks].reverse().find(m=>{const s=geo();return Math.abs(px(m.x,s)-p[0])<16&&Math.abs(px(m.y,s)-p[1])<16}),
 hitR=(p)=>{const s=geo(),a=mt(p[0],s),b=mt(p[1],s);return[...P.rooms].reverse().find(r=>a>=r.x&&a<=r.x+r.w&&b>=r.y&&b<=r.y+r.h)},
@@ -1337,7 +1374,7 @@ function lists(){const have=new Set(P.marks.map(m=>m.key));$('#fx').innerHTML=FI
  const fs=[...F].sort((a,b)=>(b.in_range-a.in_range)||((b.rssi??-999)-(a.rssi??-999))).slice(0,80);$('#fl').innerHTML=fs.map(f=>`<label><input type="checkbox" data-k="${f.key}" data-t="${f.typ==='wlan'?'wlan':'ble'}" data-l="${(f.anzeige||'').replace(/"/g,'')}" ${have.has(f.key)?'checked':''}>${f.typ==='wlan'?'WLAN':'BT'} ${(f.anzeige||'').replace(/</g,'&lt;').slice(0,28)}${f.in_range?'':' (weg)'}</label>`).join('')||'<div class="h">Noch nichts gefunden.</div>'}
 document.addEventListener('change',e=>{const c=e.target;if(c.dataset&&c.dataset.k)tick(c.dataset.k,c.dataset.t,c.dataset.l,c.checked)});
 $('#md').onclick=e=>{const b=e.target.closest('button');if(!b)return;mode=b.dataset.m;document.querySelectorAll('#md button').forEach(y=>y.classList.toggle('on',y===b));$('#hl').textContent=H[mode]};
-$('#cm').onclick=()=>{P.marks=[];save();draw();lists()};
+$('#rad').onchange=e=>{RAD=e.target.checked;draw()};$('#cm').onclick=()=>{P.marks=[];save();draw();lists()};
 $('#v').innerHTML='<option value="">Vorlage laden …</option>'+Object.keys(V).map(k=>`<option>${k}</option>`).join('');$('#v').onchange=e=>{const k=e.target.value;if(k&&confirm('Der jetzige Grundriss wird ersetzt (Markierungen bleiben). Weiter?')){const t=JSON.parse(JSON.stringify(V[k]));P.rooms=t.rooms;P.doors=t.doors;save();draw()}e.target.value=''};
 $('#hl').textContent=H.m;
 fetch('/api/wohnung').then(r=>r.json()).then(j=>{P=j&&j.rooms?j:{...JSON.parse(JSON.stringify(Object.values(V)[0])),marks:[]};P.doors=P.doors||[];P.marks=P.marks||[];draw();lists();const sk=new URLSearchParams(location.search).get('show');if(sk)setTimeout(()=>{const f=F.find(y=>y.key===sk);if(f&&!P.marks.some(m=>m.key===sk)){tick(sk,f.typ==='wlan'?'wlan':'ble',f.anzeige||sk,true);lists()}const m=P.marks.find(y=>y.key===sk);if(m)minfo(m)},700)});
@@ -1415,17 +1452,18 @@ const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
  {id:'verlauf',t:'Verlauf und Protokoll',i:IC.clock,k:[['Zuletzt online / offline',A+'#lastcard'],['Protokoll',A+'&log=1'],['Diagramme',A+'#chartcard']]},
  {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard'],['Wohnung (Grundriss)','/wohnung']]},
  {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
- {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set'],['Meldungen (Push)',A+'&open=set'],['NAS: Zuhause / Unterwegs','js:app']]}];
+ {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set'],['Meldungen (Push)',A+'&open=set'],['NAS: Zuhause / Unterwegs','js:app'],['Server aktualisieren','js:upd']]}];
 function menu(){$('#menu').innerHTML=G.map(g=>{const o=OPEN===g.id,has=!!g.k;
  return `<button class="g ${o?'o':''}" data-g="${g.id}" ${has?`aria-expanded="${o}"`:''}><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${g.i}"/></svg></span><span class="t">${g.t}</span>${has?'<svg class="ch" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>':''}</button>`+(o&&has?g.k.map(k=>`<button class="k" data-go="${esc(k[1])}">${esc(k[0])}</button>`).join(''):'')}).join('')}
-function go(u){if(u==='js:app'){if(window.IPMApp&&IPMApp.settings)IPMApp.settings();else alert('Die Adresse (Zuhause / Unterwegs) stellst du in der Handy-App ein.');return}
+async function upd(){if(!confirm('Server jetzt auf die neueste Version aktualisieren? Er startet dabei kurz neu (ca. 20 Sek.).'))return;try{const r=await fetch('/api/selfupdate',{method:'POST',body:'{}'}),j=await r.json();if(!r.ok)return alert(j.fehler||'Fehlgeschlagen');alert('Aktualisiert ('+j.dateien+' Dateien). Der Server startet neu – in etwa 20 Sekunden die Seite neu laden.')}catch(e){alert('Fehler: '+e)}}
+function go(u){if(u==='js:upd')return upd();if(u==='js:app'){if(window.IPMApp&&IPMApp.settings)IPMApp.settings();else alert('Die Adresse (Zuhause / Unterwegs) stellst du in der Handy-App ein.');return}
  if(u==='/m'){$('#app').classList.remove('open');return}location.href=u}
 $('#menu').onclick=e=>{const g=e.target.closest('[data-g]'),k=e.target.closest('[data-go]');
  if(k)return go(k.dataset.go);if(!g)return;const x=G.find(y=>y.id===g.dataset.g);if(x.go)return go(x.go);OPEN=OPEN===x.id?'':x.id;menu()};
 $('#mbtn').onclick=()=>{$('#app').classList.add('open')};$('#x').onclick=$('#veil').onclick=()=>{$('#app').classList.remove('open')};
 $('#list').onclick=e=>{const r=e.target.closest('[data-ip]');if(!r)return;const ip=r.dataset.ip,d=S&&S.devices.find(x=>x.ip===ip);
  if(d)d.blink=false;ack(ip);location.href='/?app=1&info='+encodeURIComponent(ip)};
-$('#sf').textContent='NAS '+location.host;menu();
+$('#sf').textContent='NAS '+location.host;fetch('/api/version').then(r=>r.json()).then(j=>{$('#sf').textContent='NAS '+location.host+' · Server v'+(j.version||j.v||'?')}).catch(()=>{});menu();
 async function loadState(){try{S=await get('/api/state');render()}catch(e){}}
 async function loadNeu(){try{NL=(await get('/api/neu')).liste;renderInfo()}catch(e){}}
 get('/api/settings').then(s=>{if(s.discover)DISC=s.discover;renderInfo()}).catch(()=>{});
@@ -1596,6 +1634,15 @@ class H(BaseHTTPRequestHandler):
                         json.dump({"rooms": b["rooms"][:60], "doors": (b.get("doors") or [])[:80], "marks": (b.get("marks") or [])[:120]}, f, ensure_ascii=False)
                 else:
                     return self.send(400, json.dumps({"fehler": "ungueltig"}))
+            elif u.path == "/api/selfupdate":                # Server-Dateien aus dem neuesten Release holen und neu starten
+                if getattr(sys, "frozen", False):
+                    return self.send(400, json.dumps({"fehler": "Nur auf dem NAS-Server moeglich"}))
+                try:
+                    n = selfupdate()
+                except Exception as e:
+                    return self.send(500, json.dumps({"fehler": "Update fehlgeschlagen: " + str(e)[:150]}))
+                threading.Thread(target=restart_self, daemon=True).start()
+                return self.send(200, json.dumps({"ok": True, "dateien": n}))
             elif u.path == "/api/ack":                       # Blinken beenden: Geraet wurde gesehen
                 with LOCK:
                     for ip_, st_ in state.items():

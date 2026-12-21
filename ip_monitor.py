@@ -1284,6 +1284,7 @@ class WohnungPage(Page):
         self.plan = self.load()
         self.drag = None
         self.sel = {}                                   # key -> Checkbox-Variable
+        self.radar = tk.BooleanVar(value=True)
         row = ctk.CTkFrame(self.body, fg_color="transparent")
         row.pack(fill="both", expand=True, padx=4)
         row.grid_columnconfigure(1, weight=1)
@@ -1297,6 +1298,7 @@ class WohnungPage(Page):
         self.mode.pack(padx=14, pady=(8, 4))
         self.hl = label(left, "", 11, color=C["mu"], anchor="w", justify="left", wraplength=268)
         self.hl.pack(fill="x", padx=16, pady=(0, 6))
+        ctk.CTkCheckBox(left, text="Radar-Effekt", variable=self.radar, command=self.draw, fg_color=C["blue"], font=font(12), text_color=C["ink"]).pack(anchor="w", padx=18, pady=(0, 4))
         label(left, "Feste Punkte", 13, "bold", anchor="w").pack(fill="x", padx=16)
         for k, t, col in FESTE:
             v = tk.BooleanVar(value=any(m["kind"] == k for m in self.plan["marks"]))
@@ -1318,6 +1320,16 @@ class WohnungPage(Page):
         self.cv.bind("<Button-3>", self.rclick)
         self.cv.bind("<Double-Button-1>", self.dbl)
         self.hint()
+        self._spin()
+
+    def _spin(self):
+        try:
+            if self.winfo_exists():
+                if self.winfo_ismapped() and self.radar.get() and not self.drag:
+                    self.draw()
+                self.after(100, self._spin)
+        except tk.TclError:
+            pass
 
     # ---- Speichern / Laden
     def load(self):
@@ -1414,6 +1426,18 @@ class WohnungPage(Page):
                 cv.create_oval(px_ - 9, py_ - 9, px_ + 9, py_ + 9, fill=col, outline="white", width=2)
                 cv.create_text(px_, py_, text="W" if m["kind"] == "wlan" else "B", fill="white", font=(K.FONT, 8, "bold"))
             cv.create_text(px_, py_ + 22, text=m["label"][:26], fill=C["ink"], font=(K.FONT, 9, "bold"))
+        if self.radar.get() and self.winfo_ismapped():
+            o = next((m for m in self.plan["marks"] if m["kind"] == "r1"), None) or next((m for m in self.plan["marks"] if m["kind"] == "pc"), None)
+            cx, cy = (o["x"], o["y"]) if o else self.center()
+            a, b = self.px(cx, cy)
+            R = max(W, H)
+            ang = (time.time() / 3.0 % 1.0) * 360
+            cv.create_arc(a - R, b - R, a + R, b + R, start=-ang - 40, extent=40, style="pieslice", fill="#9DBBFF", outline="", stipple="gray25")
+            ra = math.radians(ang)
+            cv.create_line(a, b, a + math.cos(ra) * R, b - math.sin(ra) * R, fill="#5F8DFF", width=2)
+            for i in range(1, 5):
+                rr = i * 2 * s
+                cv.create_oval(a - rr, b - rr, a + rr, b + rr, outline="#D5E4FF")
         cv.create_text(W - 10, H - 10, anchor="se", text="1 Kästchen = 1 m  ·  nur ungefähre Maße", fill=C["mu"], font=(K.FONT, 9))
 
     # ---- Treffer suchen
