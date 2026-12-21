@@ -1248,6 +1248,94 @@ def login_page(setup=False, msg=""):
             '</script></body></html>')
 
 
+WOHN_VORLAGEN = {   # D = echter Plan des Nutzers (ca.-Masse); A-C grobe Vorlagen. Danach frei aenderbar
+    "D  DEINE Wohnung (Original-Grundriss, 4 Räume)": {
+        "rooms": [{"n": "Schlafzimmer 14,0 m²", "x": 0, "y": 1.80, "w": 3.4, "h": 4.15},
+                  {"n": "Wohnzimmer 19,1 m²", "x": 3.7, "y": 1.80, "w": 5.9, "h": 2.7},
+                  {"n": "Wohnzimmer (Nische)", "x": 7.15, "y": 4.50, "w": 2.45, "h": 1.2},
+                  {"n": "Küche 5,4 m²", "x": 3.7, "y": 4.60, "w": 2.2, "h": 2.45},
+                  {"n": "Bad 3,7 m²", "x": 3.7, "y": 7.05, "w": 2.2, "h": 1.65},
+                  {"n": "Flur 6,4 m²", "x": 5.9, "y": 5.70, "w": 1.8, "h": 3.5},
+                  {"n": "Schlafzimmer 11,5 m²", "x": 3.7, "y": 9.20, "w": 3.2, "h": 3.6},
+                  {"n": "Kinderzimmer 9,6 m²", "x": 7.0, "y": 9.20, "w": 2.5, "h": 3.84},
+                  {"n": "Balkon", "x": 5.7, "y": 0.00, "w": 3.9, "h": 1.8},
+                  {"n": "Balkon", "x": 3.7, "y": 0.70, "w": 2.0, "h": 1.1}],
+        "doors": [{"x": 3.55, "y": 4.00, "o": "v"},
+                  {"x": 5.9, "y": 5.10, "o": "v"},
+                  {"x": 5.9, "y": 7.80, "o": "v"},
+                  {"x": 6.3, "y": 5.70, "o": "h"},
+                  {"x": 6.1, "y": 9.20, "o": "h"},
+                  {"x": 7.0, "y": 9.20, "o": "h"},
+                  {"x": 7.7, "y": 7.00, "o": "v"},
+                  {"x": 8.0, "y": 1.80, "o": "h"}]},
+    "A  Lobeda-West ca. 73 m² (Flur in der Mitte)": {
+        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 4.8, "h": 3.9}, {"n": "Schlafzimmer", "x": 4.8, "y": 0, "w": 3.6, "h": 3.9},
+                  {"n": "Flur", "x": 0, "y": 3.9, "w": 8.4, "h": 1.2}, {"n": "Kinderzimmer", "x": 0, "y": 5.1, "w": 3.0, "h": 3.6},
+                  {"n": "Arbeitszimmer", "x": 3.0, "y": 5.1, "w": 2.7, "h": 3.6}, {"n": "Küche", "x": 5.7, "y": 5.1, "w": 2.7, "h": 2.3},
+                  {"n": "Bad", "x": 5.7, "y": 7.4, "w": 2.7, "h": 1.3}],
+        "doors": [{"x": 3.6, "y": 3.9, "o": "h"}, {"x": 5.6, "y": 3.9, "o": "h"}, {"x": 1.0, "y": 5.1, "o": "h"}, {"x": 3.6, "y": 5.1, "o": "h"},
+                  {"x": 6.2, "y": 5.1, "o": "h"}, {"x": 5.7, "y": 7.6, "o": "v"}]},
+    "B  Lobeda-Ost ca. 78 m² (Wohnküche, Zimmer nebeneinander)": {
+        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 4.4, "h": 4.2}, {"n": "Küche", "x": 4.4, "y": 0, "w": 3.0, "h": 2.8},
+                  {"n": "Bad", "x": 4.4, "y": 2.8, "w": 3.0, "h": 1.4}, {"n": "Flur", "x": 0, "y": 4.2, "w": 7.4, "h": 1.2},
+                  {"n": "Schlafzimmer", "x": 0, "y": 5.4, "w": 3.8, "h": 3.4}, {"n": "Kinderzimmer", "x": 3.8, "y": 5.4, "w": 3.6, "h": 3.4}],
+        "doors": [{"x": 1.0, "y": 4.2, "o": "h"}, {"x": 5.0, "y": 4.2, "o": "h"}, {"x": 4.4, "y": 1.0, "o": "v"}, {"x": 1.2, "y": 5.4, "o": "h"}, {"x": 4.6, "y": 5.4, "o": "h"}]},
+    "C  Plattenbau ca. 70 m² (Durchgangszimmer, schmal)": {
+        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 3.6, "h": 5.0}, {"n": "Esszimmer", "x": 3.6, "y": 0, "w": 3.0, "h": 5.0},
+                  {"n": "Schlafzimmer", "x": 0, "y": 5.0, "w": 3.6, "h": 3.6}, {"n": "Kinderzimmer", "x": 3.6, "y": 5.0, "w": 3.0, "h": 3.6},
+                  {"n": "Küche", "x": 6.6, "y": 0, "w": 2.4, "h": 3.0}, {"n": "Flur / Bad", "x": 6.6, "y": 3.0, "w": 2.4, "h": 5.6}],
+        "doors": [{"x": 3.6, "y": 2.0, "o": "v"}, {"x": 6.6, "y": 1.0, "o": "v"}, {"x": 6.6, "y": 5.8, "o": "v"}, {"x": 3.6, "y": 6.2, "o": "v"}, {"x": 6.6, "y": 3.4, "o": "v"}]},
+}
+
+
+WOHNUNG_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wohnung – IP Monitor</title><link rel="icon" href="/icon.png">
+<style>*{box-sizing:border-box}body{margin:0;font:14px system-ui,Segoe UI,sans-serif;background:#F3F7FD;color:#0F1F3D}header{background:#2F6BFF;color:#fff;padding:12px 16px;display:flex;gap:12px;align-items:center}header a{color:#fff;text-decoration:none;background:#4D80FF;border-radius:18px;padding:7px 14px;font-weight:700}h1{font-size:18px;margin:0}
+main{display:flex;gap:12px;padding:12px;flex-wrap:wrap}.p{background:#fff;border:1px solid #DCE6F7;border-radius:16px;padding:12px;width:290px;max-width:100%}.p h3{margin:10px 0 4px;font-size:13px}
+.seg{display:flex;gap:4px}.seg button,.b{flex:1;border:0;border-radius:10px;padding:8px;background:#E8F0FF;color:#1E4FD8;font-weight:700;cursor:pointer}.seg button.on{background:#2F6BFF;color:#fff}.b.r{background:#FDE6E9;color:#B3202F;width:100%;margin-top:6px}.b.w{width:100%;margin-top:6px}
+select{width:100%;padding:8px;border-radius:10px;border:1px solid #DCE6F7;margin-bottom:8px}label{display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px}#fl{max-height:230px;overflow:auto}.h{color:#5B6B86;font-size:12px;margin:6px 0}
+#w{flex:1;min-width:300px}canvas{background:#fff;border:1px solid #DCE6F7;border-radius:16px;width:100%;touch-action:none}</style></head><body>
+<header><a href="/m">‹ Geräte</a><h1>Wohnung</h1></header><main><div class="p"><select id="v"></select><div class="seg" id="md"><button class="on" data-m="m">Markieren</button><button data-m="z">Zimmer</button><button data-m="t">Türen</button></div><div class="h" id="hl"></div>
+<h3>Feste Punkte</h3><div id="fx"></div><h3>WLAN / Bluetooth in Reichweite</h3><div id="fl"></div><button class="b r" id="cm">Alle Markierungen entfernen</button></div><div id="w"><canvas id="c" width="900" height="760"></canvas></div></main>
+<script>
+const V=__VORLAGEN__;let P={rooms:[],doors:[],marks:[]},mode='m',drag=null,F=[];const $=s=>document.querySelector(s),cv=$('#c'),x=cv.getContext('2d');
+const FIX=[['pc','PC mit Bluetooth-Modul','#1E9E5A'],['r1','Router Fritzbox','#F59E0B'],['r2','Router Internet-Hub','#E07B00']];
+const H={m:'Häkchen setzen, der Punkt erscheint in der Mitte, dann mit dem Finger/der Maus an die Stelle ziehen. Lang drücken / Rechtsklick entfernt ihn.',z:'Auf leerer Fläche ziehen = neues Zimmer. Zimmer ziehen = verschieben. Doppeltipp = Name/Maß. Rechtsklick = löschen.',t:'Auf eine Wand tippen = Tür. Auf eine Tür tippen = drehen. Rechtsklick = löschen.'};
+function save(){fetch('/api/wohnung',{method:'POST',body:JSON.stringify(P)})}
+function geo(){let mw=Math.max(8.5,...P.rooms.map(r=>r.x+r.w))+1,mh=Math.max(7.5,...P.rooms.map(r=>r.y+r.h))+1,s=Math.min((cv.width-40)/mw,(cv.height-40)/mh);return s}
+const px=(a,s)=>20+a*s,mt=(p,s)=>(p-20)/s,sn=(v,t=.1)=>Math.round(v/t)*t;
+function dist(f){if(f.rssi==null)return 0;const r=f.typ==='wlan'?-40:-59;return Math.max(.3,Math.min(99,Math.pow(10,(r-f.rssi)/27)))}
+function draw(){const s=geo();x.clearRect(0,0,cv.width,cv.height);x.strokeStyle='#EEF3FB';x.lineWidth=1;for(let i=0;px(i,s)<cv.width;i++){x.beginPath();x.moveTo(px(i,s),0);x.lineTo(px(i,s),cv.height);x.stroke()}for(let i=0;px(i,s)<cv.height;i++){x.beginPath();x.moveTo(0,px(i,s));x.lineTo(cv.width,px(i,s));x.stroke()}
+ x.textAlign='center';for(const r of P.rooms){x.fillStyle=/Balkon/.test(r.n)?'#EEF6EE':'#F6F9FF';x.strokeStyle='#1E4FD8';x.lineWidth=3;x.fillRect(px(r.x,s),px(r.y,s),r.w*s,r.h*s);x.strokeRect(px(r.x,s),px(r.y,s),r.w*s,r.h*s);x.fillStyle='#0F1F3D';x.font='bold 13px system-ui';x.fillText(r.n,px(r.x+r.w/2,s),px(r.y,s)+18);x.fillStyle='#5B6B86';x.font='10px system-ui';x.fillText(r.w.toFixed(1)+' × '+r.h.toFixed(1)+' m · ca. '+(r.w*r.h).toFixed(0)+' m²',px(r.x+r.w/2,s),px(r.y,s)+33)}
+ for(const d of P.doors){const a=px(d.x,s),b=px(d.y,s),L=.9*s;x.strokeStyle='#fff';x.lineWidth=7;x.beginPath();if(d.o==='h'){x.moveTo(a,b);x.lineTo(a+L,b)}else{x.moveTo(a,b);x.lineTo(a,b+L)}x.stroke();x.strokeStyle='#F59E0B';x.lineWidth=2;x.beginPath();if(d.o==='h'){x.arc(a,b,L,0,Math.PI/2);x.moveTo(a,b);x.lineTo(a,b+L)}else{x.arc(a,b,L,1.5*Math.PI,2*Math.PI);x.moveTo(a,b);x.lineTo(a+L,b)}x.stroke()}
+ const fb={};F.forEach(f=>fb[f.key]=f);for(const m of P.marks){const a=px(m.x,s),b=px(m.y,s),col={pc:'#1E9E5A',r1:'#F59E0B',r2:'#E07B00',wlan:'#2F6BFF',ble:'#7A5CFF'}[m.kind]||'#2F6BFF',f=fb[m.key];
+  if(f&&f.in_range){const rr=dist(f)*s;x.setLineDash([5,5]);x.strokeStyle=col+'88';x.lineWidth=2;x.beginPath();x.arc(a,b,rr,0,7);x.stroke();x.setLineDash([])}
+  x.fillStyle=col;x.strokeStyle='#fff';x.lineWidth=2;if(['pc','r1','r2'].includes(m.kind)){x.fillRect(a-12,b-12,24,24);x.strokeRect(a-12,b-12,24,24)}else{x.beginPath();x.arc(a,b,10,0,7);x.fill();x.stroke()}
+  x.fillStyle='#fff';x.font='bold 9px system-ui';x.fillText({pc:'PC',r1:'R1',r2:'R2',wlan:'W',ble:'B'}[m.kind]||'?',a,b+3);x.fillStyle='#0F1F3D';x.font='bold 11px system-ui';x.fillText((m.label||'').slice(0,26),a,b+26)}}
+function pos(e){const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height]}
+const hitM=(p)=>[...P.marks].reverse().find(m=>{const s=geo();return Math.abs(px(m.x,s)-p[0])<16&&Math.abs(px(m.y,s)-p[1])<16}),
+hitR=(p)=>{const s=geo(),a=mt(p[0],s),b=mt(p[1],s);return[...P.rooms].reverse().find(r=>a>=r.x&&a<=r.x+r.w&&b>=r.y&&b<=r.y+r.h)},
+hitD=(p)=>{const s=geo();return P.doors.find(d=>Math.abs(px(d.x,s)-p[0])<26&&Math.abs(px(d.y,s)-p[1])<26)};
+function edit(r){const v=prompt('Name, Breite, Höhe in Metern (z. B. Küche, 3.2, 2.8):',r.n+', '+r.w.toFixed(1)+', '+r.h.toFixed(1));if(!v)return;const q=v.split(/[,;]/).map(a=>a.trim());if(q[0])r.n=q[0].slice(0,30);if(q.length>=3){const w=parseFloat(q[1].replace(',','.')),h=parseFloat(q[2].replace(',','.'));if(w>0&&h>0){r.w=w;r.h=h}}}
+cv.addEventListener('pointerdown',e=>{const p=pos(e),s=geo();drag=null;cv.setPointerCapture(e.pointerId);if(e.button===2)return;
+ if(mode==='m'){const m=hitM(p);if(m)drag=['m',m]}else if(mode==='z'){const r=hitR(p),a=mt(p[0],s),b=mt(p[1],s);if(r)drag=['r',r,a-r.x,b-r.y];else{const n={n:'Zimmer',x:sn(a),y:sn(b),w:.5,h:.5};P.rooms.push(n);drag=['n',n,n.x,n.y]}}
+ else{const d=hitD(p);if(d)d.o=d.o==='h'?'v':'h';else P.doors.push({x:sn(mt(p[0],s)),y:sn(mt(p[1],s)),o:'h'});save();draw()}});
+cv.addEventListener('pointermove',e=>{if(!drag)return;const p=pos(e),s=geo(),a=mt(p[0],s),b=mt(p[1],s);if(drag[0]==='m'){drag[1].x=+a.toFixed(2);drag[1].y=+b.toFixed(2)}else if(drag[0]==='r'){drag[1].x=Math.max(0,sn(a-drag[2]));drag[1].y=Math.max(0,sn(b-drag[3]))}else{drag[1].w=Math.max(.5,sn(a-drag[2]));drag[1].h=Math.max(.5,sn(b-drag[3]))}draw()});
+cv.addEventListener('pointerup',()=>{if(drag){if(drag[0]==='n')edit(drag[1]);save();draw()}drag=null});
+cv.addEventListener('dblclick',e=>{if(mode==='z'){const r=hitR(pos(e));if(r){edit(r);save();draw()}}});
+cv.addEventListener('contextmenu',e=>{e.preventDefault();const p=pos(e);if(mode==='m'){const m=hitM(p);if(m)P.marks=P.marks.filter(y=>y!==m)}else if(mode==='z'){const r=hitR(p);if(r&&confirm('„'+r.n+'“ löschen?'))P.rooms=P.rooms.filter(y=>y!==r)}else{const d=hitD(p);if(d)P.doors=P.doors.filter(y=>y!==d)}save();draw();lists()});
+function cen(){const r=P.rooms;if(!r.length)return[2,2];return[(Math.min(...r.map(a=>a.x))+Math.max(...r.map(a=>a.x+a.w)))/2,(Math.min(...r.map(a=>a.y))+Math.max(...r.map(a=>a.y+a.h)))/2]}
+function tick(key,kind,label,on){const has=P.marks.filter(m=>m.key===key);if(on&&!has.length){const[c,d]=cen(),n=P.marks.length;P.marks.push({kind,key,label,x:+(c+(n%5-2)*1.5).toFixed(2),y:+(d+Math.floor(n/5)*.9-.6).toFixed(2)})}else if(!on)P.marks=P.marks.filter(m=>m.key!==key);save();draw()}
+function lists(){const have=new Set(P.marks.map(m=>m.key));$('#fx').innerHTML=FIX.map(f=>`<label><input type="checkbox" data-k="${f[0]}" data-t="${f[0]}" data-l="${f[1]}" ${have.has(f[0])?'checked':''}>${f[1]}</label>`).join('');
+ const fs=[...F].sort((a,b)=>(b.in_range-a.in_range)||((b.rssi??-999)-(a.rssi??-999))).slice(0,80);$('#fl').innerHTML=fs.map(f=>`<label><input type="checkbox" data-k="${f.key}" data-t="${f.typ==='wlan'?'wlan':'ble'}" data-l="${(f.anzeige||'').replace(/"/g,'')}" ${have.has(f.key)?'checked':''}>${f.typ==='wlan'?'WLAN':'BT'} ${(f.anzeige||'').replace(/</g,'&lt;').slice(0,28)}${f.in_range?'':' (weg)'}</label>`).join('')||'<div class="h">Noch nichts gefunden.</div>'}
+document.addEventListener('change',e=>{const c=e.target;if(c.dataset&&c.dataset.k)tick(c.dataset.k,c.dataset.t,c.dataset.l,c.checked)});
+$('#md').onclick=e=>{const b=e.target.closest('button');if(!b)return;mode=b.dataset.m;document.querySelectorAll('#md button').forEach(y=>y.classList.toggle('on',y===b));$('#hl').textContent=H[mode]};
+$('#cm').onclick=()=>{P.marks=[];save();draw();lists()};
+$('#v').innerHTML='<option value="">Vorlage laden …</option>'+Object.keys(V).map(k=>`<option>${k}</option>`).join('');$('#v').onchange=e=>{const k=e.target.value;if(k&&confirm('Der jetzige Grundriss wird ersetzt (Markierungen bleiben). Weiter?')){const t=JSON.parse(JSON.stringify(V[k]));P.rooms=t.rooms;P.doors=t.doors;save();draw()}e.target.value=''};
+$('#hl').textContent=H.m;
+fetch('/api/wohnung').then(r=>r.json()).then(j=>{P=j&&j.rooms?j:{...JSON.parse(JSON.stringify(Object.values(V)[0])),marks:[]};P.doors=P.doors||[];P.marks=P.marks||[];draw();lists()});
+function pf(){fetch('/api/funk').then(r=>r.json()).then(j=>{F=j.dev||[];lists();draw()}).catch(()=>{})}pf();setInterval(pf,15000);
+</script></body></html>"""
+
 MOBILE_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#EEF2FA"><link rel="icon" href="/icon.png"><title>IP Monitor</title>
 <style>
 *{box-sizing:border-box}html,body{margin:0;height:100%}
@@ -1317,7 +1405,7 @@ const A='/?app=1';
 const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
  {id:'geraete',t:'Geräte',i:IC.dev,k:[['Alle Geräte','/m'],['Gerät hinzufügen',A+'#ips'],['Netz scannen',A+'#rangecard']]},
  {id:'verlauf',t:'Verlauf und Protokoll',i:IC.clock,k:[['Zuletzt online / offline',A+'#lastcard'],['Protokoll',A+'&log=1'],['Diagramme',A+'#chartcard']]},
- {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard']]},
+ {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard'],['Wohnung (Grundriss)','/wohnung']]},
  {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
  {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set'],['Meldungen (Push)',A+'&open=set'],['NAS: Zuhause / Unterwegs','js:app']]}];
 function menu(){$('#menu').innerHTML=G.map(g=>{const o=OPEN===g.id,has=!!g.k;
@@ -1409,6 +1497,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send(401, json.dumps({"fehler": "Nicht angemeldet"}))
             if u.path == "/m":
                 return self.send(200, MOBILE_HTML, "text/html; charset=utf-8")
+            if u.path == "/wohnung":
+                return self.send(200, WOHNUNG_HTML.replace("__VORLAGEN__", json.dumps(WOHN_VORLAGEN, ensure_ascii=False)), "text/html; charset=utf-8")
+            if u.path == "/api/wohnung":
+                try:
+                    with open(os.path.join(DATA_DIR, "wohnung.json"), encoding="utf-8") as f:
+                        return self.send(200, f.read())
+                except Exception:
+                    return self.send(200, "{}")
             if u.path == "/":
                 extra = {}
                 if q.get("t"):
@@ -1486,6 +1582,12 @@ class H(BaseHTTPRequestHandler):
                     cfg["devices"] = [d for d in cfg["devices"] if d["ip"] != b.get("ip")]
                     state.pop(b.get("ip"), None)
                     save_cfg()
+            elif u.path == "/api/wohnung":                   # Grundriss + Markierungen speichern
+                if isinstance(b, dict) and isinstance(b.get("rooms"), list) and len(json.dumps(b)) < 200000:
+                    with open(os.path.join(DATA_DIR, "wohnung.json"), "w", encoding="utf-8") as f:
+                        json.dump({"rooms": b["rooms"][:60], "doors": (b.get("doors") or [])[:80], "marks": (b.get("marks") or [])[:120]}, f, ensure_ascii=False)
+                else:
+                    return self.send(400, json.dumps({"fehler": "ungueltig"}))
             elif u.path == "/api/ack":                       # Blinken beenden: Geraet wurde gesehen
                 with LOCK:
                     for ip_, st_ in state.items():

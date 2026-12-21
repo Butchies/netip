@@ -1240,45 +1240,7 @@ WOHN_DEFAULT = {  # grober 4-Raum-Grundriss (Meter), frei aenderbar - Doppelklic
     "doors": [{"x": 3.6, "y": 4.0, "o": "h"}, {"x": 4.6, "y": 2.0, "o": "v"}, {"x": 5.2, "y": 4.0, "o": "h"}, {"x": 6.2, "y": 5.4, "o": "v"}],
     "marks": []}
 
-WOHN_VORLAGEN = {   # D = echter Plan des Nutzers (ca.-Masse); A-C grobe Vorlagen. Danach frei aenderbar
-    "D  DEINE Wohnung (Original-Grundriss, 4 Räume)": {
-        "rooms": [{"n": "Schlafzimmer 14,0 m²", "x": 0, "y": 1.80, "w": 3.4, "h": 4.15},
-                  {"n": "Wohnzimmer 19,1 m²", "x": 3.7, "y": 1.80, "w": 5.9, "h": 2.7},
-                  {"n": "Wohnzimmer (Nische)", "x": 7.15, "y": 4.50, "w": 2.45, "h": 1.2},
-                  {"n": "Küche 5,4 m²", "x": 3.7, "y": 4.60, "w": 2.2, "h": 2.45},
-                  {"n": "Bad 3,7 m²", "x": 3.7, "y": 7.05, "w": 2.2, "h": 1.65},
-                  {"n": "Flur 6,4 m²", "x": 5.9, "y": 5.70, "w": 1.8, "h": 3.5},
-                  {"n": "Schlafzimmer 11,5 m²", "x": 3.7, "y": 9.20, "w": 3.2, "h": 3.6},
-                  {"n": "Kinderzimmer 9,6 m²", "x": 7.0, "y": 9.20, "w": 2.5, "h": 3.84},
-                  {"n": "Balkon", "x": 5.7, "y": 0.00, "w": 3.9, "h": 1.8},
-                  {"n": "Balkon", "x": 3.7, "y": 0.70, "w": 2.0, "h": 1.1}],
-        "doors": [{"x": 3.55, "y": 4.00, "o": "v"},
-                  {"x": 5.9, "y": 5.10, "o": "v"},
-                  {"x": 5.9, "y": 7.80, "o": "v"},
-                  {"x": 6.3, "y": 5.70, "o": "h"},
-                  {"x": 6.1, "y": 9.20, "o": "h"},
-                  {"x": 7.0, "y": 9.20, "o": "h"},
-                  {"x": 7.7, "y": 7.00, "o": "v"},
-                  {"x": 8.0, "y": 1.80, "o": "h"}]},
-    "A  Lobeda-West ca. 73 m² (Flur in der Mitte)": {
-        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 4.8, "h": 3.9}, {"n": "Schlafzimmer", "x": 4.8, "y": 0, "w": 3.6, "h": 3.9},
-                  {"n": "Flur", "x": 0, "y": 3.9, "w": 8.4, "h": 1.2}, {"n": "Kinderzimmer", "x": 0, "y": 5.1, "w": 3.0, "h": 3.6},
-                  {"n": "Arbeitszimmer", "x": 3.0, "y": 5.1, "w": 2.7, "h": 3.6}, {"n": "Küche", "x": 5.7, "y": 5.1, "w": 2.7, "h": 2.3},
-                  {"n": "Bad", "x": 5.7, "y": 7.4, "w": 2.7, "h": 1.3}],
-        "doors": [{"x": 3.6, "y": 3.9, "o": "h"}, {"x": 5.6, "y": 3.9, "o": "h"}, {"x": 1.0, "y": 5.1, "o": "h"}, {"x": 3.6, "y": 5.1, "o": "h"},
-                  {"x": 6.2, "y": 5.1, "o": "h"}, {"x": 5.7, "y": 7.6, "o": "v"}]},
-    "B  Lobeda-Ost ca. 78 m² (Wohnküche, Zimmer nebeneinander)": {
-        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 4.4, "h": 4.2}, {"n": "Küche", "x": 4.4, "y": 0, "w": 3.0, "h": 2.8},
-                  {"n": "Bad", "x": 4.4, "y": 2.8, "w": 3.0, "h": 1.4}, {"n": "Flur", "x": 0, "y": 4.2, "w": 7.4, "h": 1.2},
-                  {"n": "Schlafzimmer", "x": 0, "y": 5.4, "w": 3.8, "h": 3.4}, {"n": "Kinderzimmer", "x": 3.8, "y": 5.4, "w": 3.6, "h": 3.4}],
-        "doors": [{"x": 1.0, "y": 4.2, "o": "h"}, {"x": 5.0, "y": 4.2, "o": "h"}, {"x": 4.4, "y": 1.0, "o": "v"}, {"x": 1.2, "y": 5.4, "o": "h"}, {"x": 4.6, "y": 5.4, "o": "h"}]},
-    "C  Plattenbau ca. 70 m² (Durchgangszimmer, schmal)": {
-        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 3.6, "h": 5.0}, {"n": "Esszimmer", "x": 3.6, "y": 0, "w": 3.0, "h": 5.0},
-                  {"n": "Schlafzimmer", "x": 0, "y": 5.0, "w": 3.6, "h": 3.6}, {"n": "Kinderzimmer", "x": 3.6, "y": 5.0, "w": 3.0, "h": 3.6},
-                  {"n": "Küche", "x": 6.6, "y": 0, "w": 2.4, "h": 3.0}, {"n": "Flur / Bad", "x": 6.6, "y": 3.0, "w": 2.4, "h": 5.6}],
-        "doors": [{"x": 3.6, "y": 2.0, "o": "v"}, {"x": 6.6, "y": 1.0, "o": "v"}, {"x": 6.6, "y": 5.8, "o": "v"}, {"x": 3.6, "y": 6.2, "o": "v"}, {"x": 6.6, "y": 3.4, "o": "v"}]},
-}
-
+WOHN_VORLAGEN = core.WOHN_VORLAGEN
 WOHN_DEFAULT = {**json.loads(json.dumps(next(iter(WOHN_VORLAGEN.values())))), "marks": []}
 FESTE = [("pc", "PC mit Bluetooth-Modul", "#1E9E5A"), ("r1", "Router Fritzbox", "#F59E0B"), ("r2", "Router Internet-Hub", "#E07B00")]
 
@@ -1545,7 +1507,7 @@ class WohnungPage(Page):
             cx, cy = self.center()
             n = len(self.plan["marks"])
             self.plan["marks"].append({"kind": key if kind == "fest" else typ, "key": key, "label": label_,
-                                       "x": round(cx + (n % 5 - 2) * 0.6, 2), "y": round(cy + (n // 5) * 0.6 - 0.6, 2)})
+                                       "x": round(cx + (n % 5 - 2) * 1.5, 2), "y": round(cy + (n // 5) * 0.9 - 0.6, 2)})
         elif not on:
             for m in have:
                 self.plan["marks"].remove(m)
