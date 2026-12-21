@@ -16,6 +16,14 @@ import android.view.animation.AlphaAnimation;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
+import android.util.Base64;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -27,7 +35,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** IP Monitor fuers Handy: eigene Oberflaeche (Start, Anmeldung, Fehlerseite), alle Daten kommen vom Server. */
+/** IP Monitor fuers Handy: Die gesamte Oberflaeche steckt in der App (assets), vom NAS-Server kommen nur die Daten (/api/...). */
 public class MainActivity extends Activity {
     private static final String HOME_URL = "http://192.168.178.25:8766/";
     private static final String AWAY_URL = "http://ipmonitor.duckdns.org:8766/";
@@ -52,6 +60,8 @@ public class MainActivity extends Activity {
     private boolean pageOk;
     private TextView gear;
     private String baseUrl = "";
+    private static final String APP_HOST = "app.local";
+    private int netFail = 0;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -138,34 +148,27 @@ public class MainActivity extends Activity {
                     public void run() { showLogin(""); }
                 });
             }
+            @JavascriptInterface
+            public void req(final int id, final String method, final String path, final String body) {
+                new Thread(new Runnable() {
+                    public void run() { doReq(id, method, path, body); }
+                }).start();
+            }
         }, "IPMApp");
         CookieManager.getInstance().setAcceptCookie(true);
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                return serve(r);
+            }
+
+            @Override
             public void onPageFinished(WebView v, String url) {
                 if (pageOk) v.setVisibility(View.VISIBLE);
-                // Auf der neuen Startseite (/m) gibt es den Eintrag im Menue; sonst bleibt das Zahnrad
+                // Auf den eingebauten Seiten (/m, /wohnung) gibt es Menue/Zurueck; nur auf der alten Hauptseite bleibt das Zahnrad
                 if (gear != null) {
                     String path = android.net.Uri.parse(url).getPath();
-                    gear.setVisibility("/m".equals(path) ? View.GONE : View.VISIBLE);
-                }
-            }
-
-            @Override
-            public void onReceivedHttpError(WebView v, WebResourceRequest r, android.webkit.WebResourceResponse resp) {
-                // Aelterer Server ohne Startseite /m: normale Oberflaeche laden
-                if (r.isForMainFrame() && resp.getStatusCode() == 404 && r.getUrl().getPath() != null
-                        && r.getUrl().getPath().equals("/m") && !baseUrl.isEmpty()) {
-                    v.loadUrl(baseUrl);
-                }
-            }
-
-            @Override
-            public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) {
-                    pageOk = false;
-                    v.setVisibility(View.INVISIBLE);
-                    errorView.setVisibility(View.VISIBLE);
+                    gear.setVisibility("/".equals(path) ? View.VISIBLE : View.GONE);
                 }
             }
         });
@@ -368,7 +371,110 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         baseUrl = u;
-        web.loadUrl(u + "m");
+        netFail = 0;
+        web.loadUrl("http://" + APP_HOST + "/m");
+    }
+
+    private String cookieHeader() {
+        try {
+            return "ipm_t=" + java.net.URLEncoder.encode(prefs.getString("code", ""), "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private WebResourceResponse text(int code, String reason, String type, byte[] data) {
+        WebResourceResponse r = new WebResourceResponse(type, "utf-8", code, reason, new java.util.HashMap<String, String>(), new ByteArrayInputStream(data));
+        r.getResponseHeaders().put("Cache-Control", "no-store");
+        return r;
+    }
+
+    /** Eigene Seiten kommen aus der App; /api/... (nur Lesen) geht an den Server. */
+    private WebResourceResponse serve(WebResourceRequest r) {
+        android.net.Uri u = r.getUrl();
+        if (!APP_HOST.equals(u.getHost())) return null;
+        String p = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
+        try {
+            if (p.startsWith("/api/")) {
+                if (!"GET".equals(r.getMethod())) return text(405, "Method Not Allowed", "text/plain", new byte[0]);
+                if (baseUrl.isEmpty()) return text(503, "Unavailable", "application/json", "{\"fehler\":\"Nicht verbunden\"}".getBytes("UTF-8"));
+                String q = u.getEncodedQuery() == null ? "" : "?" + u.getEncodedQuery();
+                HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + p.substring(1) + q).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(100000);
+                c.setRequestProperty("Cookie", cookieHeader());
+                int st = c.getResponseCode();
+                InputStream in = st >= 400 ? c.getErrorStream() : c.getInputStream();
+                String ct = c.getContentType() == null ? "application/octet-stream" : c.getContentType();
+                java.util.HashMap<String, String> h = new java.util.HashMap<String, String>();
+                h.put("Cache-Control", "no-store");
+                String cd = c.getHeaderField("Content-Disposition");
+                if (cd != null) h.put("Content-Disposition", cd);
+                return new WebResourceResponse(ct.split(";")[0], "utf-8", st, st < 400 ? "OK" : "Error", h, in == null ? new ByteArrayInputStream(new byte[0]) : in);
+            }
+            String f = p.equals("/") ? "index.html" : p.equals("/m") ? "m.html" : p.equals("/wohnung") ? "wohnung.html" : p.equals("/icon.png") ? "icon.png" : null;
+            if (f == null) return text(404, "Not Found", "text/plain", new byte[0]);
+            InputStream in = getAssets().open(f);
+            WebResourceResponse resp = new WebResourceResponse(f.endsWith(".png") ? "image/png" : "text/html", "utf-8", in);
+            return resp;
+        } catch (Exception e) {
+            noConnection();
+            return text(503, "Unavailable", "application/json", "{\"fehler\":\"Server nicht erreichbar\"}".getBytes());
+        }
+    }
+
+    /** fetch('/api/...') der eingebauten Seiten: Anfrage (auch POST) an den Server, Antwort an die Seite zurueck. */
+    private void doReq(final int id, String method, String path, String body) {
+        int st = 503;
+        String ct = "application/json";
+        byte[] data = "{\"fehler\":\"Server nicht erreichbar\"}".getBytes();
+        try {
+            if (baseUrl.isEmpty()) throw new Exception("keine Adresse");
+            HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + path.substring(1)).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(100000);
+            c.setRequestMethod(method);
+            c.setRequestProperty("Cookie", cookieHeader());
+            if (!"GET".equals(method)) {
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                OutputStream o = c.getOutputStream();
+                o.write(body.getBytes("UTF-8"));
+                o.close();
+            }
+            st = c.getResponseCode();
+            InputStream in = st >= 400 ? c.getErrorStream() : c.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            }
+            data = bo.toByteArray();
+            ct = c.getContentType() == null ? "application/json" : c.getContentType().split(";")[0];
+            netFail = 0;
+            if (st == 401) {
+                runOnUiThread(new Runnable() {
+                    public void run() { showLogin("Zugangscode falsch oder abgelaufen."); }
+                });
+            }
+        } catch (Exception e) {
+            noConnection();
+        }
+        final String js = "window.__ipmDone(" + id + "," + st + ",'" + ct.replace("'", "") + "','" + Base64.encodeToString(data, Base64.NO_WRAP) + "')";
+        runOnUiThread(new Runnable() {
+            public void run() { web.evaluateJavascript(js, null); }
+        });
+    }
+
+    private void noConnection() {
+        if (++netFail >= 2) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    if (login.getVisibility() != View.VISIBLE) errorView.setVisibility(View.VISIBLE);
+                }
+            });
+        }
     }
 
     @Override

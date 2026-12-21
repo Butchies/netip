@@ -80,6 +80,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+      - name: Oberflaeche in die App packen
+        run: python3 nas/make_assets.py
       - name: APK bauen
         working-directory: android
         run: gradle --no-daemon assembleDebug
