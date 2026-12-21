@@ -1036,6 +1036,34 @@ class NeuPage(Page):
 
 
 # ---------------------------------------------------------------- Seite: Funk-Umgebung (WLAN + Bluetooth)
+class FunkInfoWin(ctk.CTkToplevel):
+    """Alle Angaben zu einem WLAN-Netz / Bluetooth-Geraet (Klick auf den Namen in der Funk-Liste)."""
+
+    def __init__(self, app, d):
+        super().__init__(app)
+        self.title("Funk-Info")
+        self.geometry("520x560")
+        self.configure(fg_color=C["bg"])
+        self.after(200, lambda: self.lift())
+        ts = lambda t: time.strftime("%d.%m.%Y %H:%M:%S", time.localtime(t)) if t else ""
+        label(self, ("WLAN  ·  " if d["typ"] == "wlan" else "Bluetooth  ·  ") + d["anzeige"], 18, "bold", anchor="w", wraplength=470, justify="left").pack(fill="x", padx=22, pady=(18, 8))
+        box = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=C["sky2"])
+        box.pack(fill="both", expand=True, padx=10)
+        rows = [("Kategorie", d["kat"]), ("MAC-Adresse", d["mac"]), ("Hersteller", d.get("vendor", "")), ("Kanal", d.get("kanal", "")),
+                ("Verschlüsselung", d.get("sicher", "")), ("Überwacht", "ja" if d["watch"] else "nein"),
+                ("Signal jetzt", f"{d['rssi']} dBm" if d["in_range"] else "außer Reichweite"),
+                ("Entfernung (grob)", funk.entfernung_text(d["rssi"], d["typ"]) if d["in_range"] else ""),
+                ("Beste Stärke", f"{d['best']} dBm" if d.get("best") is not None else ""), ("Gefunden von", d.get("quelle", "")),
+                ("Zuerst gesehen", ts(d.get("first"))), ("Zuletzt gesehen", ts(d.get("last")))]
+        for k, v in rows:
+            if v:
+                f = card(box, corner_radius=12)
+                f.pack(fill="x", padx=6, pady=3)
+                label(f, k, 12, color=C["mu"], anchor="w", width=130).pack(side="left", padx=(14, 6), pady=8)
+                label(f, str(v), 13, "bold", anchor="w", wraplength=300, justify="left").pack(side="left", fill="x", expand=True, padx=(0, 12), pady=8)
+        button(self, "Auf der Karte zeigen", lambda: (app.show("wohn"), app.pages["wohn"].focus_funk(d), self.destroy()), "primary", height=38).pack(fill="x", padx=22, pady=14)
+
+
 class FunkRow(ctk.CTkFrame):
     def __init__(self, master, d, app):
         super().__init__(master, fg_color="white", corner_radius=14, border_width=1, border_color=C["line"])
@@ -1060,7 +1088,10 @@ class FunkRow(ctk.CTkFrame):
         self.g = button(self, "Gesehen", lambda: app.funk_act("ack", self.d["key"]), "primary", width=84, height=32)
         self.x = button(self, "✕", self.forget, "white", width=34, height=32)
         self.x.grid(row=0, column=7, rowspan=2, padx=(4, 12))
-        self.n.bind("<Button-1>", lambda e: self.rename())
+        self.n.bind("<Button-1>", lambda e: FunkInfoWin(self.app, self.d))
+        self.n.configure(cursor="hand2")
+        self.s.bind("<Button-1>", lambda e: FunkInfoWin(self.app, self.d))
+        self.n.bind("<Button-3>", lambda e: self.rename())
 
     def set_kat(self, v):
         self.app.funk_act("kategorie", self.d["key"], "" if v == "Automatisch" else v)
@@ -1151,6 +1182,7 @@ class FunkPage(Page):
         self.f = seg(bar, ["WLAN", "Bluetooth", "Überwacht", "Neu", "Alle"], lambda v: self.refresh(), 440)
         self.f.set("WLAN")
         self.f.pack(side="left")
+        button(bar, "Karte", lambda: self.app.show("wohn"), "primary", width=90, height=34).pack(side="right", padx=4)
         button(bar, "Alle bestätigen", lambda: self.app.funk_act("ack"), "soft", width=130, height=34).pack(side="right", padx=4)
         button(bar, "Liste leeren", self.leeren, "soft", width=110, height=34).pack(side="right", padx=4)
         self.katf = ctk.CTkOptionMenu(bar, values=["Alle Kategorien"] + funk.KATEGORIEN, command=lambda v: self.refresh(), width=190, height=34, fg_color=C["sky"],
@@ -1513,6 +1545,16 @@ class WohnungPage(Page):
                 self.plan["marks"].remove(m)
         self.save()
         self.draw()
+
+    def focus_funk(self, d):
+        v = self.sel.get(d["key"])
+        if v is None:
+            v = self.sel[d["key"]] = tk.BooleanVar()
+        v.set(True)
+        if not any(m.get("key") == d["key"] for m in self.plan["marks"]):
+            self.tick(d["key"], "funk", d["anzeige"], "wlan" if d["typ"] == "wlan" else "ble")
+        self.fkeys = None
+        self.refresh()
 
     def sync_ticks(self):
         have = {m.get("key") for m in self.plan["marks"]}
