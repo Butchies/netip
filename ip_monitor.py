@@ -1284,7 +1284,7 @@ class FunkRow(ctk.CTkFrame):
         self.w = button(self, "Überwachen", self.toggle, "soft", width=112, height=32)
         self.w.grid(row=0, column=5, rowspan=2, padx=4)
         self.g = button(self, "Gesehen", lambda: app.funk_act("ack", self.d["key"]), "primary", width=84, height=32)
-        self.x = button(self, "✕", self.forget, "white", width=34, height=32)
+        self.x = button(self, "🗑 Entfernen", self.forget, "danger", width=104, height=32)
         self.x.grid(row=0, column=7, rowspan=2, padx=(4, 12))
         self.n.bind("<Button-1>", lambda e: FunkInfoWin(self.app, self.d))
         self.n.configure(cursor="hand2")
@@ -1313,7 +1313,11 @@ class FunkRow(ctk.CTkFrame):
             return
         self.cur = t
         self.typ.configure(text="WLAN" if d["typ"] == "wlan" else "BT", fg_color=C["blue"] if d["typ"] == "wlan" else "#7A5CFF")
-        self.n.configure(text=d["anzeige"])
+        self.n.configure(text=d["anzeige"] + (f"   ·   {'Bluetooth' if d['typ'] == 'ble' else 'WLAN'}-Gerät, {d['kat']}" if d["watch"] else ""))
+        if d["watch"]:
+            self.x.grid_remove()                                   # überwachte Geräte erst nach Ende der Überwachung entfernbar
+        else:
+            self.x.grid()
         self.kat.set("Automatisch" if d["kat_auto"] else d["kat"])
         info = [d["kat"], d["mac"]]
         if d["vendor"]:

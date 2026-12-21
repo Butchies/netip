@@ -346,6 +346,8 @@ class Funk:
             d = self.dev.get(key) if key else None
             if a == "watch" and d:
                 d["watch"] = bool(b.get("wert"))
+                if d["watch"] and not d.get("usernm") and d.get("name") and not d["name"].startswith("("):
+                    d["usernm"] = d["name"]                 # Name dauerhaft behalten, auch wenn das Gerät ihn später nicht mehr sendet
             elif a == "ack":
                 for k, x in self.dev.items():
                     if not key or k == key:
