@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 import funk as funkmod
 import geraet_auslesen as ga
 
-VERSION = "2.0.17"
+VERSION = "2.0.18"
 HOST, PORT = "127.0.0.1", 8766
 TOKEN = ""                      # leer = kein Passwortschutz (nur fuer lokalen Betrieb gedacht)
 DATA_DIR = os.environ.get("IPM_DATA") or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
@@ -797,6 +797,10 @@ textarea{font-family:'DM Mono',monospace;resize:vertical}
 .tb{flex:1 1 320px;min-width:0;background:#f3f7fd;border-radius:14px;padding:14px 16px}.tb h3{margin:0 0 8px;font-size:15px}
 .tc{display:flex;align-items:flex-end;gap:2px;height:42px}.tc i{flex:1;border-radius:2px 2px 0 0;min-height:2px;background:var(--ac)}.tc.up i{background:#0d9488}
 .big{font-size:24px;font-weight:800}
+[data-act=info].ipl,.ipl{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px;color:var(--ac)}.ipl:hover{text-decoration:underline}
+.ivs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}.ivs>div{background:#f3f7fd;border-radius:12px;padding:10px 12px}.ivs b{display:block;font-size:17px;margin-top:2px}
+.ivt{width:100%;border-collapse:collapse}.ivt td{padding:6px 8px;vertical-align:top;border-top:1px solid #e6eef9;word-break:break-word}.ivt td:first-child{width:38%;color:var(--mu)}
+#iv h3{margin:6px 0 2px;font-size:15px}
 button.logc,button.tline{border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}button.logc:hover,.lrow:hover{outline:2px solid #d5e4ff}
 button.tline{background:none;padding:2px 0;display:flex;gap:8px;flex-wrap:wrap;width:100%}
 .lrow{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;background:#f3f7fd;border:0;border-radius:10px;padding:10px 14px;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
@@ -933,6 +937,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 <input id="lvq" class="in" style="flex:1 1 200px;width:auto;padding:9px 12px;font-size:14px" placeholder="Suchen (Name, IP, Datum, Hinweis)">
 <a class="lnk" href="/api/log.csv">CSV</a><button class="lnk red" data-act="clear">leeren</button></div>
 <div class="mu" id="lvcount" style="font-size:13px"></div><div id="lvlist" style="display:flex;flex-direction:column;gap:6px"></div></div></div>
+<div id="iv" data-act="ivbg" style="display:none;position:fixed;inset:0;background:rgba(20,32,46,.55);z-index:60;align-items:flex-start;justify-content:center;padding:18px 10px;overflow:auto">
+<div class="card" role="dialog" aria-modal="true" aria-label="Geräte-Info" style="width:min(820px,100%);display:flex;flex-direction:column;gap:12px">
+<div class="row" style="justify-content:space-between;gap:8px"><h2 id="ivh" style="margin:0;word-break:break-all">Geräte-Info</h2><button class="btn2" data-act="ivclose">Schließen</button></div>
+<div id="ivb"></div></div></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let S=null,prev={},TEXT='',NAME='';
@@ -964,7 +972,7 @@ function render(){
   return `<span class="bl" style="left:${Math.round(140+r*Math.cos(a))}px;top:${Math.round(140+r*Math.sin(a))}px;background:${c}">${d.status==='AUS'?'':'<i></i>'}</span>`}).join('');
  $('#cards').innerHTML=D.length?D.map(d=>{const off=d.status==='AUS',h=(d.hist||[]).map(v=>`<span style="height:${off?4:6+Math.min(30,v*2)}px"></span>`).join('');
   return `<article class="card dev ${off?'off':''}"><div class="row" style="justify-content:space-between"><span class="bdg">${d.status||'…'}</span><button class="lnk red" data-act="del" data-ip="${esc(d.ip)}" aria-label="Entfernen">×</button></div>
-  <div><div style="font-weight:800;font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</div><div class="mono mu" style="font-size:14px">${esc(d.ip)}</div></div>
+  <div><div style="font-weight:800;font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</div><div class="mono mu ipl" data-act="info" data-ip="${esc(d.ip)}" style="font-size:14px">${esc(d.ip)}</div></div>
   <div class="sp">${h}</div><div class="row mu" style="justify-content:space-between;font-size:14px"><span>${esc(d.dauer)}</span><span>${d.ms!=null?d.ms+' ms':'—'}</span><span>${d.verf!=null?d.verf+' %':'—'}</span></div>
   <div class="row" style="gap:2px"><button class="lnk" data-act="info" data-ip="${esc(d.ip)}">auslesen</button><button class="lnk" data-act="chart" data-ip="${esc(d.ip)}">Verlauf</button><button class="lnk" data-act="ren" data-ip="${esc(d.ip)}" data-n="${esc(d.name)}">umbenennen</button></div></article>`}).join(''):'<div class="card mu">Noch keine IP – oben eintragen oder im Netz scannen.</div>';
  const logRow=l=>`<button class="logc" data-act="openlog" data-ip="${esc(l[1])}"><div class="row" style="gap:8px"><b style="color:${evc(l[3])}">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span></div><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`;
@@ -1016,7 +1024,7 @@ async function openLog(ip){LOGALL=(await (await fetch('/api/log')).json()).log;
  $('#lvdev').innerHTML='<option value="">Alle Geräte</option>'+[...new Set(LOGALL.map(l=>l[1]))].map(i=>`<option value="${esc(i)}">${esc(i)}</option>`).join('');
  $('#lvdev').value=ip||'';$('#lvev').value='';$('#lvq').value='';renderLog();$('#lv').style.display='flex'}
 ['#lvdev','#lvev'].forEach(i=>$(i).onchange=renderLog);$('#lvq').oninput=renderLog;
-document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#lv').style.display='none'});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('#lv').style.display='none';$('#iv').style.display='none'}});
 
 function fd(sec){sec=Math.max(0,Math.floor(sec));const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60),x=sec%60;return d?d+' d '+h+' Std':h?h+' Std '+m+' Min':m?m+' Min '+x+' s':x+' s'}
 function ft(ts){return new Date(ts*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
@@ -1030,7 +1038,7 @@ function renderLast(){if(!S)return;const now=Date.now()/1000,mode=$('#lsort').va
    dOff:dn?'<b>'+fd(cur)+'</b><span class="sm">läuft</span>':st.off_dur?fd(st.off_dur)+'<span class="sm">letzte Phase</span>':'–',
    tOn:fd(st.tot_on||0),tOff:fd(st.tot_off||0)}});
  rows.sort((a,b)=>mode==='name'?a.name.localeCompare(b.name):mode==='on'?b.on-a.on:mode==='off'?b.off-a.off:a.rank-b.rank||a.name.localeCompare(b.name));
- $('#lbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.name)}</b><span class="sm mono">${esc(r.d.ip)}</span></td><td><span class="${r.d.status==='AUS'?'no':'go'}">${r.d.status||'…'}</span></td><td>${r.cOn}</td><td>${r.dOn}</td><td>${r.cOff}</td><td>${r.dOff}</td><td>${r.tOn}</td><td>${r.tOff}</td></tr>`).join('')||'<tr><td colspan="8" class="mu">Noch keine Geräte.</td></tr>'}
+ $('#lbody').innerHTML=rows.map(r=>`<tr><td><b>${esc(r.name)}</b><span class="sm mono ipl" data-act="info" data-ip="${esc(r.d.ip)}">${esc(r.d.ip)}</span></td><td><span class="${r.d.status==='AUS'?'no':'go'}">${r.d.status||'…'}</span></td><td>${r.cOn}</td><td>${r.dOn}</td><td>${r.cOff}</td><td>${r.dOff}</td><td>${r.tOn}</td><td>${r.tOff}</td></tr>`).join('')||'<tr><td colspan="8" class="mu">Noch keine Geräte.</td></tr>'}
 $('#lsort').onchange=renderLast;
 
 let R=null,RSEL=new Set(),RF='all',RBUSY=false;
@@ -1081,6 +1089,49 @@ async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+
  ${r('Geräte-Tipp','<b>'+esc((d.typ_tipp||[]).join(', '))+'</b>')}${r('Erkannter Name','<b>'+esc(d.auto_name||'')+'</b>')}${r('Webserver',esc((d.server||[]).join(' | ')))}${r('mDNS',esc((d.mdns||[]).join(', ')))}${r('NetBIOS',esc((d.netbios||[]).join(', ')))}
  ${r('SNMP',kv(d.snmp))}${(d.upnp||[]).map(u=>r('UPnP',kv(u))).join('')}
  ${d.ports.map(p=>r('Port '+p.port+' <span class="mu">'+esc(p.dienst)+'</span>',esc(p.titel||'')+(p.zertifikat&&p.zertifikat.subject?' <span class="mu">'+esc(p.zertifikat.subject)+'</span>':''))).join('')}</table></div>`}
+
+function ivRow(k,v){return v?`<tr><td>${k}</td><td>${v}</td></tr>`:''}
+function ivSec(t,rows){const h=rows.join('');return h?`<h3>${t}</h3><table class="ivt">${h}</table>`:''}
+function ivBase(d){const st=d.stat||{},now=Date.now()/1000,up=d.status==='EIN',dn=d.status==='AUS';
+ const box=(k,v)=>`<div><span class="mu" style="font-size:12px">${k}</span><b>${v}</b></div>`;
+ const spark=(d.hist||[]).length?`<div class="sp" style="margin:4px 0">${d.hist.map(v=>`<span style="height:${dn?4:6+Math.min(30,v*2)}px"></span>`).join('')}</div>`:'';
+ return `<div class="row" style="gap:10px"><span class="bdg">${esc(d.status||'…')}</span><b style="font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</b><span class="mono mu">${esc(d.ip)}</span></div>
+ <div class="ivs">${box('Status seit',esc(d.dauer||'–'))}${box('Antwortzeit',d.ms!=null?d.ms+' ms':'–')}${box('Verfügbarkeit',d.verf!=null?d.verf+' %':'–')}${box('Gesamt online',fd(st.tot_on||0))}${box('Gesamt offline',fd(st.tot_off||0))}</div>${spark}`+
+ ivSec('Verlauf dieses Geräts',[
+  ivRow('Zuletzt online',up?'<b style="color:#0a6638">jetzt online</b>':st.on_ts?esc(ft(st.on_ts))+' <span class="mu">('+ago(st.on_ts)+')</span>':'noch nie gesehen'),
+  ivRow('Letzte Online-Phase',st.on_dur?fd(st.on_dur):''),
+  ivRow('Zuletzt offline',dn?'<b style="color:#9b1c24">jetzt offline</b>':st.off_ts?esc(ft(st.off_ts))+' <span class="mu">('+ago(st.off_ts)+')</span>':'noch nie'),
+  ivRow('Letzte Offline-Phase',st.off_dur?fd(st.off_dur):'')])+
+ ivSec('Überwachung',[ivRow('Priorität',esc(d.prio||'normal')),ivRow('Ton online',esc(d.ton_online||'std')),ivRow('Ton offline',esc(d.ton_offline||'std')),ivRow('Meldung',esc(d.meldung||'std'))])}
+function ivNet(d,router){const pre=d.ip.split('.').slice(0,3).join('.'),same=(S?S.devices:[]).filter(x=>x.ip.startsWith(pre+'.')),on=same.filter(x=>x.status==='EIN').length;
+ return ivSec('Netzwerk',[ivRow('IP-Adresse','<span class="mono">'+esc(d.ip)+'</span>'),ivRow('Netz (vermutet)','<span class="mono">'+pre+'.0/24</span>'),
+  ivRow('Router / Gateway',router?'<span class="mono">'+esc(router)+'</span>'+(router===d.ip?' <b>(dieses Gerät)</b>':''):''),
+  ivRow('Überwachte Geräte im Netz',same.length+' <span class="mu">('+on+' online, '+(same.length-on)+' offline)</span>')])}
+function ivScan(d){if(d.fehler)return '<div style="color:#9b1c24">'+esc(d.fehler)+'</div>';
+ const ports=(d.ports||[]).map(p=>{const c=p.zertifikat&&p.zertifikat.subject?'<div class="mu" style="font-size:13px">Zertifikat: '+esc(p.zertifikat.subject)+(p.zertifikat.issuer?' · von '+esc(p.zertifikat.issuer):'')+(p.zertifikat.gueltig_bis?' · gültig bis '+esc(p.zertifikat.gueltig_bis):'')+'</div>':'';
+  const b=p.banner?'<div class="mu mono" style="font-size:12px;white-space:pre-wrap;max-height:70px;overflow:auto">'+esc(p.banner.slice(0,240))+'</div>':'';
+  return ivRow('Port <b>'+p.port+'</b> <span class="mu">'+esc(p.dienst)+'</span>',esc(p.titel||'offen')+c+b)});
+ return ivSec('Gerät (ausgelesen)',[
+  ivRow('Erreichbar',d.erreichbar?'ja'+(d.ms!=null?' · '+d.ms+' ms':''):'keine Ping-Antwort'),ivRow('Hostname',esc(d.hostname||'')),
+  ivRow('Erkannter Name','<b>'+esc(d.auto_name||'')+'</b>'),ivRow('Geräte-Tipp','<b>'+esc((d.typ_tipp||[]).join(', '))+'</b>'),
+  ivRow('MAC-Adresse','<span class="mono">'+esc(d.mac||'')+'</span>'+(d.mac_privat?' <span class="mu">(zufällige/private MAC)</span>':'')),ivRow('Hersteller',esc(d.hersteller||'')),
+  ivRow('Betriebssystem-Tipp',esc((d.os_tipp||'')+(d.ttl?' (TTL '+d.ttl+')':''))),ivRow('Webserver',esc((d.server||[]).join(' | '))),
+  ivRow('mDNS',esc((d.mdns||[]).join(', '))),ivRow('NetBIOS',esc((d.netbios||[]).join(', '))),ivRow('SNMP',kv(d.snmp)),
+  ...(d.upnp||[]).map(u=>ivRow('UPnP',kv(u))),ivRow('Hinweis',esc(d.hinweis||'')),ivRow('Auslesen dauerte',d.dauer_s!=null?d.dauer_s+' s':'')])+
+ (ports.length?ivSec('Offene Ports und Dienste ('+ports.length+')',ports):'<h3>Offene Ports und Dienste</h3><div class="mu">Keine der geprüften Ports offen.</div>')}
+function ivLog(ip,log){const rows=(log||[]).filter(l=>l[1]===ip).slice(0,15);
+ return rows.length?`<h3>Letzte Ereignisse</h3><div style="display:flex;flex-direction:column;gap:4px">${rows.map(l=>`<div class="row" style="gap:10px;font-size:14px"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${evc(l[3])}">${esc(l[3])}</b><span class="mu">${esc(l[4])}</span></div>`).join('')}</div>`:''}
+async function openInfo(ip){const d=(S?S.devices:[]).find(x=>x.ip===ip)||{ip:ip,stat:{}};
+ $('#ivh').textContent='Geräte-Info '+ip;const b=$('#ivb');
+ const head=ivBase(d)+`<div class="row" style="gap:8px;margin-top:6px"><button class="btn2" data-act="ivchart" data-ip="${esc(ip)}">Verlauf (Diagramm)</button><button class="btn2" data-act="ivlog" data-ip="${esc(ip)}">Gesamtes Protokoll</button><button class="btn2" data-act="ren" data-ip="${esc(ip)}" data-n="${esc(d.name||'')}">Umbenennen</button></div>`;
+ b.innerHTML=head+'<div id="ivrest" class="mu" style="margin-top:12px">Lese Netzwerk-Infos und Ports aus … (kann bis ca. 20 Sek. dauern)</div>';
+ $('#iv').style.display='flex';$('#iv').scrollTop=0;
+ let router='',log=[];try{router=((await (await fetch('/api/traffic')).json()).router||{}).ip||''}catch(e){}
+ try{log=(await (await fetch('/api/log')).json()).log}catch(e){}
+ if($('#iv').style.display==='none'||$('#ivh').textContent!=='Geräte-Info '+ip)return;
+ $('#ivrest').outerHTML='<div id="ivrest">'+ivNet(d,router)+'<div id="ivscan" class="mu" style="margin-top:12px">Lese Gerät aus …</div>'+ivLog(ip,log)+'</div>';
+ let sc;try{sc=await (await fetch('/api/scan?ip='+encodeURIComponent(ip))).json()}catch(e){sc={fehler:'Auslesen fehlgeschlagen: '+e}}
+ if($('#ivh').textContent==='Geräte-Info '+ip&&$('#ivscan'))$('#ivscan').outerHTML='<div>'+ivScan(sc)+'</div>'}
 async function sweep(){const net=(TEXT.trim().split(/[\s,;]+/)[0]||'').includes('/')?TEXT.trim().split(/[\s,;]+/)[0]:'192.168.178.0/24';
  $('#extra').innerHTML='<div class="card">Durchsuche '+esc(net)+' …</div>';const j=await (await fetch('/api/sweep?net='+encodeURIComponent(net))).json();
  if(j.fehler){$('#extra').innerHTML='<div class="card" style="color:#9b1c24">'+esc(j.fehler)+'</div>';return}
@@ -1090,7 +1141,7 @@ document.addEventListener('change',e=>{const b=e.target.closest('[data-act=fkats
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act,ip=b.dataset.ip;
  if(a==='view')setView(b.dataset.v);else if(a==='add')doAdd();else if(a==='example'){TEXT='192.168.178.60-63, 10.0.0.5';$('#ips').value=TEXT;$('#cmd').value=TEXT;refreshEntry()}
  else if(a==='scan')sweep();else if(a==='iv'){await post('/api/interval',{sec:+b.dataset.v});load()}
- else if(a==='del'){await post('/api/remove',{ip});load()}else if(a==='info')info(ip);else if(a==='closex')$('#extra').innerHTML='';
+ else if(a==='del'){await post('/api/remove',{ip});load()}else if(a==='info')openInfo(ip);else if(a==='ivclose')$('#iv').style.display='none';else if(a==='ivbg'){if(e.target.id==='iv')$('#iv').style.display='none'}else if(a==='ivchart'){$('#iv').style.display='none';CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}else if(a==='ivlog'){$('#iv').style.display='none';openLog(ip)}else if(a==='closex')$('#extra').innerHTML='';
  else if(a==='ren'){const v=prompt('Name für '+ip,b.dataset.n);if(v!==null){await post('/api/rename',{ip,name:v});load()}}
  else if(a==='clear'){if(confirm('Protokoll wirklich leeren?')){await post('/api/clearlog');load()}}
  else if(a==='addfound'){await post('/api/add',{ip:(window._f||[]).map(g=>g.ip).join(' '),name:''});$('#extra').innerHTML='';load()}
@@ -1106,7 +1157,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]
  else if(a==='chart'){CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}
  else if(a==='openlog')openLog(ip);else if(a==='lvclose')$('#lv').style.display='none';
  else if(a==='lvbg'){if(e.target.id==='lv')$('#lv').style.display='none'}
- else if(a==='logrow'){$('#lv').style.display='none';CD=ip;chartCtl();loadChart();info(ip)}
+ else if(a==='logrow'){$('#lv').style.display='none';CD=ip;chartCtl();loadChart();openInfo(ip)}
  else if(a==='router'){const v=prompt('IP des Routers (leer = automatisch erkennen):','');if(v!==null){await post('/api/router',{ip:v});}}
  else if(a==='quit'){await fetch('/api/shutdown',{method:'POST'});document.body.innerHTML='<p style="padding:30px">Programm beendet.</p>'}});
 if(!/^(127\.0\.0\.1|localhost)$/.test(location.hostname))document.querySelectorAll('[data-act=quit]').forEach(e=>e.remove());
