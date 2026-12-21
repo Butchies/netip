@@ -1500,7 +1500,7 @@ class WohnungPage(Page):
 
     def build(self):
         self.plan = self.load()
-        self.drag = None
+        self.zoom, self.pan, self.drag = 1.0, [0.0, 0.0], None
         self.sel = {}                                   # key -> Checkbox-Variable
         self.radar = tk.BooleanVar(value=True)
         self.found, self.seen, self.boxes = {}, None, []
@@ -1532,6 +1532,13 @@ class WohnungPage(Page):
         self.info.pack(fill="x", padx=14, pady=(0, 4))
         self.act_fr = ctk.CTkFrame(left, fg_color="transparent")
         self.act_fr.pack(fill="x", padx=12, pady=(0, 4))
+        zr = ctk.CTkFrame(left, fg_color="transparent")
+        zr.pack(fill="x", padx=12, pady=(0, 4))
+        button(zr, "＋", lambda: self.zoom_at(None, None, 1.3), "soft", height=28, width=44).pack(side="left")
+        button(zr, "－", lambda: self.zoom_at(None, None, 1 / 1.3), "soft", height=28, width=44).pack(side="left", padx=4)
+        button(zr, "⤢ Einpassen", self.fit, "soft", height=28, width=100).pack(side="left")
+        self.zl = label(zr, "100 %", 11, color=C["mu"])
+        self.zl.pack(side="right", padx=4)
         ctk.CTkCheckBox(left, text="Radar-Effekt", variable=self.radar, command=self.draw, fg_color=C["blue"], font=font(12), text_color=C["ink"]).pack(anchor="w", padx=16, pady=(0, 2))
         label(left, "Feste Punkte", 13, "bold", anchor="w").pack(fill="x", padx=14)
         for k, t, col in FESTE:
@@ -1554,6 +1561,12 @@ class WohnungPage(Page):
         self.cv.bind("<ButtonRelease-1>", self.up)
         self.cv.bind("<Button-3>", self.rclick)
         self.cv.bind("<Double-Button-1>", self.dbl)
+        self.cv.bind("<MouseWheel>", self.wheel)
+        self.cv.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.2))
+        self.cv.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.2))
+        self.cv.bind("<Button-2>", self.pan_start)
+        self.cv.bind("<B2-Motion>", self.pan_move)
+        self.cv.bind("<ButtonRelease-2>", lambda e: setattr(self, "drag", None))
         # ---- rechts: beobachtete Geraete, immer sichtbar
         right = card(row, width=236)
         right.grid(row=0, column=2, sticky="ns", padx=(8, 0))
@@ -1645,14 +1658,43 @@ class WohnungPage(Page):
                                 "Zimmer": "Auf leerer Fläche ziehen = neues Zimmer. Zimmer ziehen = verschieben. Doppelklick = Name und Maß ändern. Rechtsklick = löschen.",
                                 "Türen": "Klick auf eine Wand = Tür setzen (waagerecht). Klick auf eine Tür = drehen. Rechtsklick = löschen."}[self.mode.get()])
 
+    # ---- Zoomen und Verschieben
+    def zoom_at(self, cx, cy, f):
+        W, H = max(self.cv.winfo_width(), 300), max(self.cv.winfo_height(), 300)
+        cx, cy = (W / 2, H / 2) if cx is None else (cx, cy)
+        mx, my = self.mt(cx, cy)
+        z = max(0.4, min(8.0, self.zoom * f))
+        self.zoom = z
+        s, ox, oy = self.geo()
+        self.pan[0] += cx - (ox + mx * s)
+        self.pan[1] += cy - (oy + my * s)
+        self.zl.configure(text=f"{int(z * 100)} %")
+        self.draw()
+
+    def wheel(self, e):
+        self.zoom_at(e.x, e.y, 1.2 if e.delta > 0 else 1 / 1.2)
+
+    def fit(self):
+        self.zoom, self.pan = 1.0, [0.0, 0.0]
+        self.zl.configure(text="100 %")
+        self.draw()
+
+    def pan_start(self, e):
+        self.drag = ("pan", e.x, e.y, self.pan[0], self.pan[1])
+
+    def pan_move(self, e):
+        if self.drag and self.drag[0] == "pan":
+            self.pan = [self.drag[3] + e.x - self.drag[1], self.drag[4] + e.y - self.drag[2]]
+            self.draw()
+
     # ---- Umrechnung Meter <-> Pixel
     def geo(self):
         W, H = max(self.cv.winfo_width(), 300), max(self.cv.winfo_height(), 300)
         rs = self.plan["rooms"]
         mw = max([r["x"] + r["w"] for r in rs] + [8.5]) + 1.0
         mh = max([r["y"] + r["h"] for r in rs] + [7.5]) + 1.0
-        s = min((W - 40) / mw, (H - 40) / mh)
-        return s, 20, 20
+        s = min((W - 40) / mw, (H - 40) / mh) * self.zoom
+        return s, 20 + self.pan[0], 20 + self.pan[1]
 
     def px(self, x, y):
         s, ox, oy = self.geo()
@@ -1769,11 +1811,11 @@ class WohnungPage(Page):
         self.boxes = []
         s, ox, oy = self.geo()
         W, H = cv.winfo_width(), cv.winfo_height()
-        x = 0.0
+        x = float(math.floor(-ox / s))
         while ox + x * s < W:
             cv.create_line(ox + x * s, 0, ox + x * s, H, fill="#EEF3FB")
             x += 1.0
-        y = 0.0
+        y = float(math.floor(-oy / s))
         while oy + y * s < H:
             cv.create_line(0, oy + y * s, W, oy + y * s, fill="#EEF3FB")
             y += 1.0
@@ -2166,6 +2208,8 @@ class WohnungPage(Page):
                 self.show_info(m)
                 if m["kind"] != "wlan":
                     self.drag = ("mark", m)
+            else:
+                self.pan_start(e)                       # auf leerer Fläche ziehen = Karte verschieben
         elif md == "Zimmer":
             r = self.hit_room(e)
             mx, my = self.mt(e.x, e.y)
@@ -2188,6 +2232,8 @@ class WohnungPage(Page):
     def move(self, e):
         if not self.drag:
             return
+        if self.drag[0] == "pan":
+            return self.pan_move(e)
         mx, my = self.mt(e.x, e.y)
         k = self.drag[0]
         if k == "mark":
@@ -2206,6 +2252,9 @@ class WohnungPage(Page):
         self.draw()
 
     def up(self, e):
+        if self.drag and self.drag[0] == "pan":
+            self.drag = None
+            return
         if self.drag:
             if self.drag[0] == "new":
                 self.edit_room(self.drag[1])
