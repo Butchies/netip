@@ -364,6 +364,7 @@ class DashboardPage(Page):
         button(bar, "Netz scannen", lambda: self.app.go_scan(), "primary", width=150).pack(side="left", padx=(0, 8))
         button(bar, "Gerät hinzufügen", lambda: self.app.show("devices"), "soft", width=160).pack(side="left", padx=4)
         button(bar, "Mini-Fenster", self.app.open_mini, "ghost", width=130).pack(side="left", padx=4)
+        button(bar, "Wohnung ansehen", lambda: self.app.show("wohn"), "soft", width=160).pack(side="left", padx=4)
         g = ctk.CTkFrame(self.body, fg_color="transparent")
         g.pack(fill="x", padx=0, pady=4)
         self.tiles = {}
@@ -1230,6 +1231,378 @@ class FunkPage(Page):
         self.evl.configure(text="\n".join(f"{e['zeit'][5:16]}   {e['art']:<4}  {'WLAN' if e['typ'] == 'wlan' else 'BT  '}  {e['name']}  –  {e['text']}" for e in ev) or "Noch keine Ereignisse.")
 
 
+# ---------------------------------------------------------------- Seite: Wohnung (Grundriss mit Markierungen)
+WOHNF = os.path.join(DATA_DIR, "wohnung.json")
+WOHN_DEFAULT = {  # grober 4-Raum-Grundriss (Meter), frei aenderbar - Doppelklick auf ein Zimmer aendert Name und Mass
+    "rooms": [{"n": "Wohnzimmer", "x": 0.0, "y": 0.0, "w": 4.6, "h": 4.0}, {"n": "Schlafzimmer", "x": 4.6, "y": 0.0, "w": 3.6, "h": 4.0},
+              {"n": "Kinderzimmer", "x": 0.0, "y": 4.0, "w": 3.4, "h": 3.2}, {"n": "Küche", "x": 3.4, "y": 4.0, "w": 2.8, "h": 3.2},
+              {"n": "Bad / Flur", "x": 6.2, "y": 4.0, "w": 2.0, "h": 3.2}],
+    "doors": [{"x": 3.6, "y": 4.0, "o": "h"}, {"x": 4.6, "y": 2.0, "o": "v"}, {"x": 5.2, "y": 4.0, "o": "h"}, {"x": 6.2, "y": 5.4, "o": "v"}],
+    "marks": []}
+
+WOHN_VORLAGEN = {   # D = echter Plan des Nutzers (ca.-Masse); A-C grobe Vorlagen. Danach frei aenderbar
+    "D  DEINE Wohnung (Original-Grundriss, 4 Räume)": {
+        "rooms": [{"n": "Schlafzimmer 14,0 m²", "x": 0, "y": 1.80, "w": 3.4, "h": 4.15},
+                  {"n": "Wohnzimmer 19,1 m²", "x": 3.7, "y": 1.80, "w": 5.9, "h": 2.7},
+                  {"n": "Wohnzimmer (Nische)", "x": 7.15, "y": 4.50, "w": 2.45, "h": 1.2},
+                  {"n": "Küche 5,4 m²", "x": 3.7, "y": 4.60, "w": 2.2, "h": 2.45},
+                  {"n": "Bad 3,7 m²", "x": 3.7, "y": 7.05, "w": 2.2, "h": 1.65},
+                  {"n": "Flur 6,4 m²", "x": 5.9, "y": 5.70, "w": 1.8, "h": 3.5},
+                  {"n": "Schlafzimmer 11,5 m²", "x": 3.7, "y": 9.20, "w": 3.2, "h": 3.6},
+                  {"n": "Kinderzimmer 9,6 m²", "x": 7.0, "y": 9.20, "w": 2.5, "h": 3.84},
+                  {"n": "Balkon", "x": 5.7, "y": 0.00, "w": 3.9, "h": 1.8},
+                  {"n": "Balkon", "x": 3.7, "y": 0.70, "w": 2.0, "h": 1.1}],
+        "doors": [{"x": 3.55, "y": 4.00, "o": "v"},
+                  {"x": 5.9, "y": 5.10, "o": "v"},
+                  {"x": 5.9, "y": 7.80, "o": "v"},
+                  {"x": 6.3, "y": 5.70, "o": "h"},
+                  {"x": 6.1, "y": 9.20, "o": "h"},
+                  {"x": 7.0, "y": 9.20, "o": "h"},
+                  {"x": 7.7, "y": 7.00, "o": "v"},
+                  {"x": 8.0, "y": 1.80, "o": "h"}]},
+    "A  Lobeda-West ca. 73 m² (Flur in der Mitte)": {
+        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 4.8, "h": 3.9}, {"n": "Schlafzimmer", "x": 4.8, "y": 0, "w": 3.6, "h": 3.9},
+                  {"n": "Flur", "x": 0, "y": 3.9, "w": 8.4, "h": 1.2}, {"n": "Kinderzimmer", "x": 0, "y": 5.1, "w": 3.0, "h": 3.6},
+                  {"n": "Arbeitszimmer", "x": 3.0, "y": 5.1, "w": 2.7, "h": 3.6}, {"n": "Küche", "x": 5.7, "y": 5.1, "w": 2.7, "h": 2.3},
+                  {"n": "Bad", "x": 5.7, "y": 7.4, "w": 2.7, "h": 1.3}],
+        "doors": [{"x": 3.6, "y": 3.9, "o": "h"}, {"x": 5.6, "y": 3.9, "o": "h"}, {"x": 1.0, "y": 5.1, "o": "h"}, {"x": 3.6, "y": 5.1, "o": "h"},
+                  {"x": 6.2, "y": 5.1, "o": "h"}, {"x": 5.7, "y": 7.6, "o": "v"}]},
+    "B  Lobeda-Ost ca. 78 m² (Wohnküche, Zimmer nebeneinander)": {
+        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 4.4, "h": 4.2}, {"n": "Küche", "x": 4.4, "y": 0, "w": 3.0, "h": 2.8},
+                  {"n": "Bad", "x": 4.4, "y": 2.8, "w": 3.0, "h": 1.4}, {"n": "Flur", "x": 0, "y": 4.2, "w": 7.4, "h": 1.2},
+                  {"n": "Schlafzimmer", "x": 0, "y": 5.4, "w": 3.8, "h": 3.4}, {"n": "Kinderzimmer", "x": 3.8, "y": 5.4, "w": 3.6, "h": 3.4}],
+        "doors": [{"x": 1.0, "y": 4.2, "o": "h"}, {"x": 5.0, "y": 4.2, "o": "h"}, {"x": 4.4, "y": 1.0, "o": "v"}, {"x": 1.2, "y": 5.4, "o": "h"}, {"x": 4.6, "y": 5.4, "o": "h"}]},
+    "C  Plattenbau ca. 70 m² (Durchgangszimmer, schmal)": {
+        "rooms": [{"n": "Wohnzimmer", "x": 0, "y": 0, "w": 3.6, "h": 5.0}, {"n": "Esszimmer", "x": 3.6, "y": 0, "w": 3.0, "h": 5.0},
+                  {"n": "Schlafzimmer", "x": 0, "y": 5.0, "w": 3.6, "h": 3.6}, {"n": "Kinderzimmer", "x": 3.6, "y": 5.0, "w": 3.0, "h": 3.6},
+                  {"n": "Küche", "x": 6.6, "y": 0, "w": 2.4, "h": 3.0}, {"n": "Flur / Bad", "x": 6.6, "y": 3.0, "w": 2.4, "h": 5.6}],
+        "doors": [{"x": 3.6, "y": 2.0, "o": "v"}, {"x": 6.6, "y": 1.0, "o": "v"}, {"x": 6.6, "y": 5.8, "o": "v"}, {"x": 3.6, "y": 6.2, "o": "v"}, {"x": 6.6, "y": 3.4, "o": "v"}]},
+}
+
+WOHN_DEFAULT = {**json.loads(json.dumps(next(iter(WOHN_VORLAGEN.values())))), "marks": []}
+FESTE = [("pc", "PC mit Bluetooth-Modul", "#1E9E5A"), ("r1", "Router Fritzbox", "#F59E0B"), ("r2", "Router Internet-Hub", "#E07B00")]
+
+
+class WohnungPage(Page):
+    title, subtitle = "Wohnung", "Grundriss mit Markierungen – Zimmer und Türen frei zeichnen, Maße nur ungefähr"
+
+    def build(self):
+        self.plan = self.load()
+        self.drag = None
+        self.sel = {}                                   # key -> Checkbox-Variable
+        row = ctk.CTkFrame(self.body, fg_color="transparent")
+        row.pack(fill="both", expand=True, padx=4)
+        row.grid_columnconfigure(1, weight=1)
+        left = card(row, width=300)
+        left.grid(row=0, column=0, sticky="ns", padx=(0, 10))
+        left.grid_propagate(False)
+        self.vorl = ctk.CTkOptionMenu(left, values=["Vorlage laden …"] + list(WOHN_VORLAGEN), command=self.load_vorlage, width=270, fg_color=C["sky"],
+                                      button_color=C["blue"], text_color=C["ink"], dropdown_font=font(11), font=font(12))
+        self.vorl.pack(padx=14, pady=(14, 0))
+        self.mode = seg(left, ["Markieren", "Zimmer", "Türen"], lambda v: self.hint(), 270)
+        self.mode.pack(padx=14, pady=(8, 4))
+        self.hl = label(left, "", 11, color=C["mu"], anchor="w", justify="left", wraplength=268)
+        self.hl.pack(fill="x", padx=16, pady=(0, 6))
+        label(left, "Feste Punkte", 13, "bold", anchor="w").pack(fill="x", padx=16)
+        for k, t, col in FESTE:
+            v = tk.BooleanVar(value=any(m["kind"] == k for m in self.plan["marks"]))
+            self.sel[k] = v
+            ctk.CTkCheckBox(left, text=t, variable=v, command=lambda k=k, t=t: self.tick(k, "fest", t), fg_color=col, hover_color=col,
+                            font=font(12), text_color=C["ink"]).pack(anchor="w", padx=18, pady=3)
+        label(left, "WLAN / Bluetooth in Reichweite", 13, "bold", anchor="w").pack(fill="x", padx=16, pady=(10, 0))
+        self.fl = ctk.CTkScrollableFrame(left, fg_color="transparent", height=250, scrollbar_button_color=C["sky2"])
+        self.fl.pack(fill="both", expand=True, padx=6, pady=(2, 6))
+        self.fkeys = None
+        button(left, "Alle Markierungen entfernen", self.clear_marks, "danger", height=32).pack(fill="x", padx=14, pady=(0, 6))
+        button(left, "Grundriss zurücksetzen", self.reset_plan, "soft", height=32).pack(fill="x", padx=14, pady=(0, 12))
+        self.cv = tk.Canvas(row, bg="white", highlightthickness=1, highlightbackground=C["line"], height=560)
+        self.cv.grid(row=0, column=1, sticky="nsew")
+        self.cv.bind("<Configure>", lambda e: self.draw())
+        self.cv.bind("<Button-1>", self.down)
+        self.cv.bind("<B1-Motion>", self.move)
+        self.cv.bind("<ButtonRelease-1>", self.up)
+        self.cv.bind("<Button-3>", self.rclick)
+        self.cv.bind("<Double-Button-1>", self.dbl)
+        self.hint()
+
+    # ---- Speichern / Laden
+    def load(self):
+        try:
+            with open(WOHNF, encoding="utf-8") as f:
+                p = json.load(f)
+            if isinstance(p, dict) and "rooms" in p:
+                p.setdefault("doors", [])
+                p.setdefault("marks", [])
+                return p
+        except Exception:
+            pass
+        return json.loads(json.dumps(WOHN_DEFAULT))
+
+    def save(self):
+        try:
+            with open(WOHNF, "w", encoding="utf-8") as f:
+                json.dump(self.plan, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+
+    def hint(self):
+        self.hl.configure(text={"Markieren": "Häkchen setzen – der Punkt erscheint in der Mitte, dann mit der Maus an die richtige Stelle ziehen. Rechtsklick entfernt ihn. Der Ring zeigt die geschätzte Entfernung.",
+                                "Zimmer": "Auf leerer Fläche ziehen = neues Zimmer. Zimmer ziehen = verschieben. Doppelklick = Name und Maß ändern. Rechtsklick = löschen.",
+                                "Türen": "Klick auf eine Wand = Tür setzen (waagerecht). Klick auf eine Tür = drehen. Rechtsklick = löschen."}[self.mode.get()])
+
+    # ---- Umrechnung Meter <-> Pixel
+    def geo(self):
+        W, H = max(self.cv.winfo_width(), 300), max(self.cv.winfo_height(), 300)
+        rs = self.plan["rooms"]
+        mw = max([r["x"] + r["w"] for r in rs] + [8.5]) + 1.0
+        mh = max([r["y"] + r["h"] for r in rs] + [7.5]) + 1.0
+        s = min((W - 40) / mw, (H - 40) / mh)
+        return s, 20, 20
+
+    def px(self, x, y):
+        s, ox, oy = self.geo()
+        return ox + x * s, oy + y * s
+
+    def mt(self, px, py):
+        s, ox, oy = self.geo()
+        return (px - ox) / s, (py - oy) / s
+
+    @staticmethod
+    def snap(v, st=0.1):
+        return round(v / st) * st
+
+    # ---- Zeichnen
+    def draw(self):
+        cv = self.cv
+        cv.delete("all")
+        s, ox, oy = self.geo()
+        W, H = cv.winfo_width(), cv.winfo_height()
+        step = 1.0
+        x = 0.0
+        while ox + x * s < W:
+            cv.create_line(ox + x * s, 0, ox + x * s, H, fill="#EEF3FB")
+            x += step
+        y = 0.0
+        while oy + y * s < H:
+            cv.create_line(0, oy + y * s, W, oy + y * s, fill="#EEF3FB")
+            y += step
+        for r in self.plan["rooms"]:
+            a, b = self.px(r["x"], r["y"])
+            c, d = self.px(r["x"] + r["w"], r["y"] + r["h"])
+            cv.create_rectangle(a, b, c, d, fill="#F6F9FF", outline=C["blue2"], width=3)
+            cv.create_text((a + c) / 2, b + 16, text=r["n"], fill=C["ink"], font=(K.FONT, 12, "bold"))
+            cv.create_text((a + c) / 2, b + 34, text=f"{r['w']:.1f} × {r['h']:.1f} m  ·  ca. {r['w'] * r['h']:.0f} m²", fill=C["mu"], font=(K.FONT, 9))
+        for dr in self.plan["doors"]:
+            x0, y0 = self.px(dr["x"], dr["y"])
+            L = 0.9 * s
+            if dr["o"] == "h":
+                cv.create_line(x0, y0, x0 + L, y0, fill="white", width=6)
+                cv.create_arc(x0 - L, y0 - L, x0 + L, y0 + L, start=0, extent=90, style="arc", outline=C["warn"], width=2)
+                cv.create_line(x0, y0, x0, y0 + L, fill=C["warn"], width=2)
+            else:
+                cv.create_line(x0, y0, x0, y0 + L, fill="white", width=6)
+                cv.create_arc(x0 - L, y0 - L, x0 + L, y0 + L, start=270, extent=90, style="arc", outline=C["warn"], width=2)
+                cv.create_line(x0, y0, x0 + L, y0, fill=C["warn"], width=2)
+        funk_by = {d["key"]: d for d in ((self.app.D.get("funk") or {}).get("dev") or [])}
+        for m in self.plan["marks"]:
+            px_, py_ = self.px(m["x"], m["y"])
+            col = {"pc": "#1E9E5A", "r1": "#F59E0B", "r2": "#E07B00", "wlan": C["blue"], "ble": "#7A5CFF"}.get(m["kind"], C["blue"])
+            fd = funk_by.get(m.get("key"))
+            if fd and fd.get("in_range"):
+                dist = funk.schaetze_entfernung(fd["rssi"], fd["typ"])
+                if dist:
+                    rr = dist * s
+                    cv.create_oval(px_ - rr, py_ - rr, px_ + rr, py_ + rr, outline=mix(col, "#FFFFFF", 0.45), dash=(4, 4), width=2)
+            if m["kind"] in ("pc", "r1", "r2"):
+                cv.create_rectangle(px_ - 11, py_ - 11, px_ + 11, py_ + 11, fill=col, outline="white", width=2)
+                cv.create_text(px_, py_, text={"pc": "PC", "r1": "R1", "r2": "R2"}[m["kind"]], fill="white", font=(K.FONT, 8, "bold"))
+            else:
+                cv.create_oval(px_ - 9, py_ - 9, px_ + 9, py_ + 9, fill=col, outline="white", width=2)
+                cv.create_text(px_, py_, text="W" if m["kind"] == "wlan" else "B", fill="white", font=(K.FONT, 8, "bold"))
+            cv.create_text(px_, py_ + 22, text=m["label"][:26], fill=C["ink"], font=(K.FONT, 9, "bold"))
+        cv.create_text(W - 10, H - 10, anchor="se", text="1 Kästchen = 1 m  ·  nur ungefähre Maße", fill=C["mu"], font=(K.FONT, 9))
+
+    # ---- Treffer suchen
+    def hit_mark(self, e):
+        for m in reversed(self.plan["marks"]):
+            x, y = self.px(m["x"], m["y"])
+            if abs(e.x - x) < 14 and abs(e.y - y) < 14:
+                return m
+
+    def hit_room(self, e):
+        mx, my = self.mt(e.x, e.y)
+        for r in reversed(self.plan["rooms"]):
+            if r["x"] <= mx <= r["x"] + r["w"] and r["y"] <= my <= r["y"] + r["h"]:
+                return r
+
+    def hit_door(self, e):
+        for d in self.plan["doors"]:
+            x, y = self.px(d["x"], d["y"])
+            if abs(e.x - x) < 24 and abs(e.y - y) < 24:
+                return d
+
+    # ---- Maus
+    def down(self, e):
+        md = self.mode.get()
+        self.drag = None
+        if md == "Markieren":
+            m = self.hit_mark(e)
+            if m:
+                self.drag = ("mark", m)
+        elif md == "Zimmer":
+            r = self.hit_room(e)
+            mx, my = self.mt(e.x, e.y)
+            if r:
+                self.drag = ("room", r, mx - r["x"], my - r["y"])
+            else:
+                nr = {"n": "Zimmer", "x": self.snap(mx), "y": self.snap(my), "w": 0.5, "h": 0.5}
+                self.plan["rooms"].append(nr)
+                self.drag = ("new", nr, nr["x"], nr["y"])
+        else:
+            d = self.hit_door(e)
+            if d:
+                d["o"] = "v" if d["o"] == "h" else "h"
+            else:
+                mx, my = self.mt(e.x, e.y)
+                self.plan["doors"].append({"x": self.snap(mx, 0.1), "y": self.snap(my, 0.1), "o": "h"})
+            self.save()
+            self.draw()
+
+    def move(self, e):
+        if not self.drag:
+            return
+        mx, my = self.mt(e.x, e.y)
+        k = self.drag[0]
+        if k == "mark":
+            self.drag[1]["x"], self.drag[1]["y"] = round(mx, 2), round(my, 2)
+        elif k == "room":
+            r = self.drag[1]
+            r["x"], r["y"] = max(0, self.snap(mx - self.drag[2])), max(0, self.snap(my - self.drag[3]))
+        elif k == "new":
+            r = self.drag[1]
+            r["w"], r["h"] = max(0.5, self.snap(mx - self.drag[2])), max(0.5, self.snap(my - self.drag[3]))
+        self.draw()
+
+    def up(self, e):
+        if self.drag:
+            if self.drag[0] == "new":
+                self.edit_room(self.drag[1])
+            self.save()
+        self.drag = None
+        self.draw()
+
+    def rclick(self, e):
+        md = self.mode.get()
+        if md == "Markieren":
+            m = self.hit_mark(e)
+            if m:
+                self.plan["marks"].remove(m)
+                self.sync_ticks()
+        elif md == "Zimmer":
+            r = self.hit_room(e)
+            if r and messagebox.askyesno("Zimmer löschen", f"„{r['n']}“ löschen?"):
+                self.plan["rooms"].remove(r)
+        else:
+            d = self.hit_door(e)
+            if d:
+                self.plan["doors"].remove(d)
+        self.save()
+        self.draw()
+
+    def dbl(self, e):
+        if self.mode.get() == "Zimmer":
+            r = self.hit_room(e)
+            if r:
+                self.edit_room(r)
+
+    def edit_room(self, r):
+        dlg = ctk.CTkInputDialog(text="Name, Breite, Höhe in Metern (z. B.  Küche, 3.2, 2.8):", title="Zimmer")
+        v = dlg.get_input()
+        if not v:
+            return
+        parts = [p.strip() for p in v.replace(";", ",").split(",")]
+        try:
+            if parts[0]:
+                r["n"] = parts[0][:30]
+            if len(parts) >= 3:
+                r["w"], r["h"] = max(0.5, float(parts[1].replace(",", "."))), max(0.5, float(parts[2].replace(",", ".")))
+        except ValueError:
+            self.app.toast("Bitte so eingeben:  Name, Breite, Höhe  (Zahlen mit Punkt)", True)
+        self.save()
+        self.draw()
+
+    # ---- Markierungen auswaehlen
+    def center(self):
+        rs = self.plan["rooms"]
+        if not rs:
+            return 2.0, 2.0
+        return (min(r["x"] for r in rs) + max(r["x"] + r["w"] for r in rs)) / 2, (min(r["y"] for r in rs) + max(r["y"] + r["h"] for r in rs)) / 2
+
+    def tick(self, key, kind, label_, typ=None):
+        on = self.sel[key].get()
+        have = [m for m in self.plan["marks"] if m.get("key") == key or (kind == "fest" and m["kind"] == key)]
+        if on and not have:
+            cx, cy = self.center()
+            n = len(self.plan["marks"])
+            self.plan["marks"].append({"kind": key if kind == "fest" else typ, "key": key, "label": label_,
+                                       "x": round(cx + (n % 5 - 2) * 0.6, 2), "y": round(cy + (n // 5) * 0.6 - 0.6, 2)})
+        elif not on:
+            for m in have:
+                self.plan["marks"].remove(m)
+        self.save()
+        self.draw()
+
+    def sync_ticks(self):
+        have = {m.get("key") for m in self.plan["marks"]}
+        for k, v in self.sel.items():
+            v.set(k in have)
+
+    def clear_marks(self):
+        self.plan["marks"] = []
+        self.sync_ticks()
+        self.save()
+        self.draw()
+
+    def load_vorlage(self, v):
+        if v not in WOHN_VORLAGEN:
+            return
+        if self.plan["rooms"] and not messagebox.askyesno("Vorlage laden", "Der jetzige Grundriss wird ersetzt (Markierungen bleiben). Weiter?"):
+            self.vorl.set("Vorlage laden …")
+            return
+        t = json.loads(json.dumps(WOHN_VORLAGEN[v]))
+        self.plan["rooms"], self.plan["doors"] = t["rooms"], t["doors"]
+        self.vorl.set("Vorlage laden …")
+        self.save()
+        self.draw()
+
+    def reset_plan(self):
+        if messagebox.askyesno("Zurücksetzen", "Grundriss und alle Markierungen auf die Vorlage zurücksetzen?"):
+            self.plan = json.loads(json.dumps(WOHN_DEFAULT))
+            self.sync_ticks()
+            self.save()
+            self.draw()
+
+    def refresh(self):
+        F = self.app.D.get("funk") or {}
+        devs = sorted(F.get("dev") or [], key=lambda d: (not d["in_range"], -(d["rssi"] if d["rssi"] is not None else -999)))
+        keys = [(d["key"], d["anzeige"], d["in_range"]) for d in devs]
+        if keys != self.fkeys:
+            self.fkeys = keys
+            for w in self.fl.winfo_children():
+                w.destroy()
+            have = {m.get("key") for m in self.plan["marks"]}
+            for d in devs[:80]:
+                v = self.sel.get(d["key"]) or tk.BooleanVar()
+                self.sel[d["key"]] = v
+                v.set(d["key"] in have)
+                t = ("WLAN  " if d["typ"] == "wlan" else "BT  ") + d["anzeige"][:28] + ("" if d["in_range"] else "  (weg)")
+                ctk.CTkCheckBox(self.fl, text=t, variable=v, font=font(11), text_color=C["ink"] if d["in_range"] else C["mu"], fg_color=C["blue"],
+                                command=lambda d=d: self.tick(d["key"], "funk", d["anzeige"], "wlan" if d["typ"] == "wlan" else "ble")).pack(anchor="w", pady=2)
+            if not devs:
+                label(self.fl, "Noch nichts gefunden – unter „Funk-Umgebung“ suchen.", 11, color=C["mu"], anchor="w", wraplength=240).pack(fill="x")
+        self.draw()
+
+
 # ---------------------------------------------------------------- Seite: Toene & Prioritaet
 class SoundPicker(ctk.CTkFrame):
     """Auswahlfeld fuer einen Ton + Probehoer-Knopf."""
@@ -1880,7 +2253,7 @@ def tray_image(color, dot=None):
     return im
 
 
-NAV = [("home", "⌂", "Geräte", HomePage), ("dash", "▦", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage), ("funk", "✺", "Funk-Umgebung", FunkPage),
+NAV = [("home", "⌂", "Geräte", HomePage), ("dash", "▦", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage), ("funk", "✺", "Funk-Umgebung", FunkPage), ("wohn", "⌂", "Wohnung", WohnungPage),
        ("hist", "◷", "Verlauf", HistoryPage), ("log", "≡", "Protokoll", LogPage), ("sound", "♪", "Töne & Priorität", SoundPage),
        ("set", "⚙", "Einstellungen", SettingsPage)]
 
@@ -1989,7 +2362,7 @@ class App(ctk.CTk):
 
     # ---- Menue von rechts mit aufklappbaren Gruppen
     GROUPS = [("Geräte", [("dash", "Übersicht"), ("devices", "Geräte verwalten"), ("neu", "Neue Geräte")]),
-              ("Netzwerk", [("funk", "Funk-Umgebung"), ("hist", "Verlauf"), ("log", "Protokoll")]),
+              ("Netzwerk", [("funk", "Funk-Umgebung"), ("wohn", "Wohnung (Grundriss)"), ("hist", "Verlauf"), ("log", "Protokoll")]),
               ("Einstellungen", [("sound", "Töne & Priorität"), ("set", "Einstellungen")])]
 
     def build_drawer(self):
@@ -2117,7 +2490,7 @@ class App(ctk.CTk):
         pg.grid(row=0, column=0, sticky="nsew")
         pg.refresh()
         titles = {k: t for k, _, t, _ in NAV}
-        titles.update({"devices": "Geräte verwalten", "dash": "Übersicht"})
+        titles.update({"devices": "Geräte verwalten", "dash": "Übersicht", "wohn": "Wohnung"})
         if name == "home":
             self.back.grid_forget()
             self.ttl.configure(text="IP Monitor")
