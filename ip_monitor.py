@@ -2446,21 +2446,36 @@ class MiniWin(ctk.CTkToplevel):
         for ip in list(self.rows):
             if ip not in {d["ip"] for d in devs}:
                 self.rows.pop(ip).destroy()
-        for d in sorted(devs, key=lambda d: (d["status"] != "AUS", dev_name(d).lower())):
+        online = [d for d in devs if d["status"] == "EIN"]
+        keep = {d["ip"] for d in online}
+        for ip in list(self.rows):
+            if ip not in keep:
+                self.rows.pop(ip).destroy()
+        for d in sorted(online, key=lambda d: ip_key(d["ip"])):
             if d["ip"] not in self.rows:
                 f = ctk.CTkFrame(self.box, fg_color="white", corner_radius=10)
                 f.dot = PulseDot(f, "white", 18)
                 f.dot.pack(side="left", padx=(8, 4), pady=6)
-                f.n = label(f, "", 12, "bold", anchor="w")
-                f.n.pack(side="left", fill="x", expand=True)
-                f.s = label(f, "", 11, "bold")
+                col = ctk.CTkFrame(f, fg_color="transparent")
+                col.pack(side="left", fill="x", expand=True, pady=4)
+                f.n = label(col, "", 13, "bold", anchor="w")
+                f.n.pack(fill="x")
+                f.i = label(col, "", 11, color=C["mu"], anchor="w")
+                f.i.pack(fill="x")
+                f.s = label(f, "EIN", 11, "bold", C["ok"])
                 f.s.pack(side="right", padx=8)
                 self.rows[d["ip"]] = f
                 f.pack(fill="x", pady=2)
             f = self.rows[d["ip"]]
             f.dot.set(d["status"])
             f.n.configure(text=dev_name(d))
-            f.s.configure(text={"EIN": "EIN", "AUS": "AUS"}.get(d["status"], "…"), text_color=C["ok"] if d["status"] == "EIN" else C["bad"] if d["status"] == "AUS" else C["mu"])
+            f.i.configure(text=d["ip"])
+        if not online:
+            if not hasattr(self, "none"):
+                self.none = label(self.box, "Keiner aus der Liste ist gerade online.", 12, color=C["mu"], anchor="w")
+            self.none.pack(fill="x", padx=10, pady=14)
+        elif hasattr(self, "none"):
+            self.none.pack_forget()
         n = sum(1 for x in self.app.D.get("neu", []) if x["neu"])
         self.neu.configure(text=f"✚ {n} neue{'s' if n == 1 else ''} Gerät{'e' if n != 1 else ''}" if n else "")
 
@@ -2958,6 +2973,11 @@ class App(ctk.CTk):
                 pg.refresh()
 
     def notify(self, title, text):
+        try:
+            if self.state() == "withdrawn":          # grosses Fenster geschlossen -> keine Benachrichtigungen
+                return
+        except Exception:
+            pass
         if self.tray:
             try:
                 self.tray.notify(text, title)
@@ -3030,8 +3050,8 @@ class App(ctk.CTk):
             return
         try:
             menu = pystray.Menu(
-                pystray.MenuItem("Programm öffnen", lambda i, m: self.q.put(("cmd", "show")), default=True),
-                pystray.MenuItem("Mini-Fenster", lambda i, m: self.q.put(("cmd", "mini"))),
+                pystray.MenuItem("Mini-Fenster", lambda i, m: self.q.put(("cmd", "mini")), default=True),
+                pystray.MenuItem("Programm öffnen", lambda i, m: self.q.put(("cmd", "show"))),
                 pystray.MenuItem("Neue Geräte", lambda i, m: self.q.put(("cmd", "neu"))),
                 pystray.MenuItem("Beenden", lambda i, m: self.q.put(("cmd", "quit"))))
             self.tray = pystray.Icon("ipmonitor", tray_image("#2F6BFF"), "IP Monitor", menu)
