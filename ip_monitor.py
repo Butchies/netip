@@ -6,6 +6,7 @@ import math
 import os
 import queue
 import random
+import re
 import secrets
 import socket
 import subprocess
@@ -1920,8 +1921,8 @@ class WohnungPage(Page):
                 m["ang"] = self.best_angle(pc, d, m["ang"])
 
     def bound(self, m):
-        """WLAN-Netz des eigenen Routers (FRITZ!…): geht vom Router aus und steht als Kästchen dort. Alle anderen Netze sind freilaufend."""
-        return m.get("router") if m.get("router") is not None else "fritz" in (m.get("label") or "").lower()
+        """Nur auf ausdrücklichen Wunsch (Rechtsklick): WLAN-Netz als Kästchen am Router. Sonst laufen alle WLAN-Netze frei auf dem Router-Radar – fest ist nur, was angepinnt ist."""
+        return bool(m.get("router"))
 
     def free(self, m):
         """Freilaufend = wird vom Radar geschätzt und bewegt sich mit jedem Suchlauf (nicht angepinnt)."""
@@ -2600,10 +2601,32 @@ class WohnungPage(Page):
             self.wsig = None
         return changed
 
+    LGRE = re.compile(r"(?<![a-z])lg(?![a-z])|webos", re.I)
+
+    def lg_fix(self):
+        """Der LG-TV steht fest: er wird beim ersten Erscheinen automatisch angepinnt (dann an den echten Platz ziehen – daran gleicht das Radar ab). Alles andere Bluetooth läuft frei."""
+        fb = self.funk_by()
+        ch = False
+        for m in self.plan["marks"]:
+            if m["kind"] != "ble" or m.get("pin") or m.get("lgdone") or not self.LGRE.search(m.get("label") or ""):
+                continue
+            x, y = self.mpos(m, fb.get(m.get("key")))
+            if x is None:
+                continue
+            m["x"], m["y"], m["pin"], m["lgdone"] = round(x, 2), round(y, 2), True, True
+            m.pop("ang", None)
+            m.pop("da", None)
+            ch = True
+            self.app.toast("LG-TV ist ein fester Punkt – ziehe ihn an seinen echten Platz, daran gleicht das Radar alle Entfernungen ab")
+        if ch:
+            self.wsig = None
+            self.save_local_only()
+
     def refresh(self):
         F = self.app.D.get("funk") or {}
         devs = sorted(F.get("dev") or [], key=lambda d: (not d["in_range"], -(d["rssi"] if d["rssi"] is not None else -999)))
         self.auto_watch(devs)
+        self.lg_fix()
         self.calibrate()
         self.has_neu = any(d.get("neu") and any(m.get("key") == d["key"] for m in self.plan["marks"]) for d in devs)
         qs = F.get("quellen") or {}
