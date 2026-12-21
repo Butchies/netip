@@ -220,6 +220,8 @@ class Funk:
             self.baseline.update(j.get("baseline", {}))
             for d in self.dev.values():
                 d["in_range"], d["rssi"] = False, None
+                if d.get("lrssi") is None:
+                    d["lrssi"] = d.get("best")          # aeltere Daten: beste Staerke als Ersatz fuer die letzte
         except Exception:
             pass
 
@@ -259,7 +261,7 @@ class Funk:
                 erst = d is None
                 if erst:
                     d = {"typ": f["typ"], "mac": str(f["mac"]).lower(), "name": str(f.get("name", ""))[:80], "first": now,
-                         "neu": bool(self.baseline[f["typ"]]), "watch": False, "best": f.get("rssi"), "vendor": "",
+                         "neu": bool(self.baseline[f["typ"]]), "watch": False, "best": f.get("rssi"), "lrssi": f.get("rssi"), "vendor": "",
                          "in_range": False, "usernm": "", "last": now}
                     self.dev[key] = d
                     if d["neu"]:
@@ -277,6 +279,8 @@ class Funk:
                     if d["best"] is None or r > d["best"]:
                         d["best"] = r
                     d["rssi"] = r
+                    d["lrssi"] = r                      # bleibt auch nach "ausser Reichweite" erhalten: letzte bekannte Signalstaerke
+                    d["lzeit"] = now
                 d["last"], d["quelle"] = now, str(quelle)[:40]
                 if not d["in_range"]:
                     d["in_range"] = True
