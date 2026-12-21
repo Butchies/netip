@@ -700,14 +700,6 @@ class HomePage(ctk.CTkFrame):
         self.app, self.sort, self.sel, self.t0 = app, "Status", None, time.time()
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
-        top = ctk.CTkFrame(self, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 6))
-        label(top, "Geräte", 28, "bold", anchor="w").pack(side="left")
-        self.chips = {}
-        for k, col, bg in (("AUS", C["bad"], C["badbg"]), ("EIN", C["ok"], C["okbg"])):
-            b = ctk.CTkLabel(top, text="", height=30, corner_radius=15, font=font(13, "bold"), fg_color=bg, text_color=col, width=84)
-            b.pack(side="right", padx=4)
-            self.chips[k] = b
         self.banner = ctk.CTkFrame(self, fg_color=C["warnbg"], corner_radius=14, border_width=1, border_color="#F5D48A")
         self.banner_lbl = label(self.banner, "", 13, "bold", "#8A5A00", anchor="w")
         self.banner_lbl.pack(side="left", padx=16, pady=10)
@@ -808,8 +800,8 @@ class HomePage(ctk.CTkFrame):
         if not st:
             return
         devs = st["devices"]
-        self.chips["EIN"].configure(text=f"{sum(1 for d in devs if d['status'] == 'EIN')} EIN")
-        self.chips["AUS"].configure(text=f"{sum(1 for d in devs if d['status'] == 'AUS')} AUS")
+        self.app.cnt_up.configure(text=f"{sum(1 for d in devs if d['status'] == 'EIN')} EIN")
+        self.app.cnt_dn.configure(text=f"{sum(1 for d in devs if d['status'] == 'AUS')} AUS")
         self.list.sync(self._sorted(devs), lambda d: d["ip"])
         if self.sel and not any(d["ip"] == self.sel for d in devs):
             self.sel = None
@@ -2568,25 +2560,32 @@ class App(ctk.CTk):
     def build_ui(self):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
-        bar = ctk.CTkFrame(self, fg_color=C["blue"], corner_radius=0, height=64)
-        bar.grid(row=0, column=0, sticky="ew")
+        outer = ctk.CTkFrame(self, fg_color="white", corner_radius=0)
+        outer.grid(row=0, column=0, sticky="ew")
+        bar = ctk.CTkFrame(outer, fg_color="white", corner_radius=0, height=60)
+        bar.pack(fill="x")
+        ctk.CTkFrame(outer, fg_color=C["blue"], corner_radius=0, height=3).pack(fill="x")     # blauer Strich unter der Leiste (Design B)
         bar.grid_propagate(False)
         bar.grid_columnconfigure(3, weight=1)
-        logo = tk.Canvas(bar, width=44, height=44, bg=C["blue"], highlightthickness=0)
-        logo.grid(row=0, column=0, padx=(18, 8), pady=10)
+        logo = tk.Canvas(bar, width=44, height=44, bg="white", highlightthickness=0)
+        logo.grid(row=0, column=0, padx=(18, 8), pady=8)
         self.logo = logo
-        logo.create_oval(5, 5, 39, 39, outline="white", width=3)
-        logo.create_oval(14, 14, 30, 30, outline="white", width=3)
-        logo.create_oval(20, 20, 24, 24, fill="white", outline="white")
-        self.back = ctk.CTkButton(bar, text="‹  Geräte", width=96, height=36, corner_radius=18, fg_color="#4D80FF", hover_color="#6B94FF",
-                                  text_color="white", font=font(13, "bold"), command=lambda: self.show("home"))
-        self.ttl = label(bar, "IP Monitor", 20, "bold", "white", anchor="w")
+        logo.create_oval(5, 5, 39, 39, outline=C["blue"], width=3)
+        logo.create_oval(14, 14, 30, 30, outline=C["blue"], width=3)
+        logo.create_oval(20, 20, 24, 24, fill=C["blue"], outline=C["blue"])
+        self.back = ctk.CTkButton(bar, text="‹  Geräte", width=96, height=34, corner_radius=17, fg_color=C["sky"], hover_color=C["sky2"],
+                                  text_color=C["blue2"], font=font(13, "bold"), command=lambda: self.show("home"))
+        self.ttl = label(bar, "IP Monitor", 20, "bold", C["blue2"], anchor="w")
         self.ttl.grid(row=0, column=2, padx=(2, 12), sticky="w")
-        self.conn = ctk.CTkLabel(bar, text="", font=font(12), text_color="#DCE8FF", anchor="e", justify="right")
+        self.conn = ctk.CTkLabel(bar, text="", font=font(12), text_color=C["mu"], anchor="e", justify="right")
         self.conn.grid(row=0, column=3, padx=12, sticky="e")
-        self.menub = ctk.CTkButton(bar, text="☰  Menü", width=104, height=38, corner_radius=19, fg_color="white", hover_color=C["sky"],
+        self.cnt_up = ctk.CTkLabel(bar, text="", width=78, height=30, corner_radius=15, font=font(13, "bold"), fg_color=C["okbg"], text_color=C["ok"])
+        self.cnt_dn = ctk.CTkLabel(bar, text="", width=78, height=30, corner_radius=15, font=font(13, "bold"), fg_color=C["badbg"], text_color=C["bad"])
+        self.cnt_up.grid(row=0, column=4, padx=4)
+        self.cnt_dn.grid(row=0, column=5, padx=4)
+        self.menub = ctk.CTkButton(bar, text="☰  Menü", width=104, height=36, corner_radius=18, fg_color=C["sky"], hover_color=C["sky2"],
                                    text_color=C["blue2"], font=font(14, "bold"), command=self.toggle_drawer)
-        self.menub.grid(row=0, column=4, padx=(4, 18))
+        self.menub.grid(row=0, column=6, padx=(8, 18))
         self.main = ctk.CTkFrame(self, fg_color="transparent")
         self.main.grid(row=1, column=0, sticky="nsew", padx=(22, 14), pady=(14, 12))
         self.main.grid_columnconfigure(0, weight=1)
@@ -2726,9 +2725,13 @@ class App(ctk.CTk):
         titles.update({"devices": "Geräte verwalten", "dash": "Übersicht", "wohn": "Wohnung"})
         if name == "home":
             self.back.grid_forget()
+            self.cnt_up.grid(row=0, column=4, padx=4)
+            self.cnt_dn.grid(row=0, column=5, padx=4)
             self.ttl.configure(text="IP Monitor")
         else:
             self.back.grid(row=0, column=1, padx=(2, 8))
+            self.cnt_up.grid_forget()
+            self.cnt_dn.grid_forget()
             self.ttl.configure(text=titles.get(name, name))
         for k, b in self.navb.items():
             on = k == name
