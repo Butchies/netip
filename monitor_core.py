@@ -70,8 +70,13 @@ def alert_for(d):
 
     m = d.get("meldung", "std")
     return {"prio": prio, "online": snd("online"), "offline": snd("offline"),
-            "meldung": bool(pre["meldung"]) if m in ("std", None, "") else m == "ja",
+            "meldung": m == "ja",           # Info nur, wenn fuer dieses Geraet ausdruecklich gewaehlt
             "wiederholen": int(pre.get("wiederholen", 0))}
+
+
+def info_on(d):
+    """True, wenn fuer dieses Geraet die Info (Meldung/Push/Blinken) ausdruecklich eingeschaltet ist."""
+    return bool(d) and d.get("meldung") == "ja" and d.get("prio", "normal") != "aus"
 
 
 def push_event(title, text, prio, tags="bell"):
@@ -202,7 +207,7 @@ def run_check(d):
                 if not first:
                     st["off_dur"] = now - s["since"]
                 s["status"], s["since"] = "EIN", now
-                s["blink"] = not first     # blinkt, bis es angetippt (bestaetigt) wird
+                s["blink"] = (not first) and info_on(d)     # blinkt (nur bei gewaehlter Info), bis es bestaetigt wird
                 add_log(ip, device_name(d), "EIN", "Start der Überwachung" if first else dur)
         else:
             s["fails"] += 1
@@ -213,7 +218,7 @@ def run_check(d):
                 if not first:
                     st["on_dur"] = now - s["since"]
                 s["status"], s["since"] = "AUS", now
-                s["blink"] = not first
+                s["blink"] = (not first) and info_on(d)
                 add_log(ip, device_name(d), "AUS", "Start der Überwachung" if first else dur)
     if ip not in ip_name_cache:
         try:
@@ -1106,7 +1111,7 @@ function ivBase(d){const st=d.stat||{},now=Date.now()/1000,up=d.status==='EIN',d
   ivRow('Letzte Online-Phase',st.on_dur?fd(st.on_dur):''),
   ivRow('Zuletzt offline',dn?'<b style="color:#9b1c24">jetzt offline</b>':st.off_ts?esc(ft(st.off_ts))+' <span class="mu">('+ago(st.off_ts)+')</span>':'noch nie'),
   ivRow('Letzte Offline-Phase',st.off_dur?fd(st.off_dur):'')])+
- ivSec('Überwachung',[ivRow('Priorität',esc(d.prio||'normal')),ivRow('Ton online',esc(d.ton_online||'std')),ivRow('Ton offline',esc(d.ton_offline||'std')),ivRow('Meldung',esc(d.meldung||'std'))])}
+ ivSec('Überwachung',[ivRow('Priorität',esc(d.prio||'normal')),ivRow('Ton online',esc(d.ton_online||'std')),ivRow('Ton offline',esc(d.ton_offline||'std')),ivRow('Info bei EIN/AUS',d.meldung==='ja'?'<b>an</b>':'aus')])}
 function ivNet(d,router){const pre=d.ip.split('.').slice(0,3).join('.'),same=(S?S.devices:[]).filter(x=>x.ip.startsWith(pre+'.')),on=same.filter(x=>x.status==='EIN').length;
  return ivSec('Netzwerk',[ivRow('IP-Adresse','<span class="mono">'+esc(d.ip)+'</span>'),ivRow('Netz (vermutet)','<span class="mono">'+pre+'.0/24</span>'),
   ivRow('Router / Gateway',router?'<span class="mono">'+esc(router)+'</span>'+(router===d.ip?' <b>(dieses Gerät)</b>':''):''),
@@ -1188,7 +1193,7 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
    h+='<div class="row" style="gap:8px;justify-content:space-between;padding:6px 0;border-top:1px solid #EEF2FA"><span>'+(d.name||d.auto||d.ip).replace(/</g,'&lt;')+' <span class="mu">'+d.ip+'</span></span><span>'
    +'<select data-ip="'+d.ip+'" data-k="prio">'+opt('hoch',d.prio,'Hoch')+opt('normal',d.prio,'Normal')+opt('niedrig',d.prio,'Niedrig')+opt('aus',d.prio,'Aus')+'</select> '
    +'<select data-ip="'+d.ip+'" data-k="ton">'+opt('an',(d.ton_online==='kein'&&d.ton_offline==='kein')?'aus':'an','Ton: an')+opt('aus',(d.ton_online==='kein'&&d.ton_offline==='kein')?'aus':'an','Ton: aus (nur Meldung)')+'</select> '
-   +'<select data-ip="'+d.ip+'" data-k="meldung">'+opt('std',d.meldung,'Meldung: Standard')+opt('ja',d.meldung,'Meldung: Ja')+opt('nein',d.meldung,'Meldung: Nein')+'</select></span></div>'});
+   +'<select data-ip="'+d.ip+'" data-k="meldung">'+opt('std',d.meldung,'Info: aus')+opt('ja',d.meldung,'Info: an')+opt('nein',d.meldung,'Info: aus')+'</select></span></div>'});
   if(!st.devices.length)h+='<div class="mu">Noch keine Geräte überwacht.</div>';
   b.innerHTML=h;
   document.getElementById('s_save').onclick=async function(){

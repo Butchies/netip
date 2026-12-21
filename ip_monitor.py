@@ -456,6 +456,211 @@ class DashboardPage(Page):
         self.devlist.sync(sorted(devs, key=lambda d: (order.get(d["status"], 2), dev_name(d).lower())), lambda d: d["ip"])
 
 
+# ---------------------------------------------------------------- Startseite (Karten-Design wie in der Handy-App)
+class HomeCard(ctk.CTkFrame):
+    """Eine Karte je Geraet: Status-Punkt, Name, IP, EIN/AUS-Marke (blinkt bis zum Anklicken), Info-Schalter."""
+
+    def __init__(self, master, d, app):
+        super().__init__(master, fg_color="white", corner_radius=16, border_width=1, border_color=C["line"])
+        self.app, self.ip, self.c = app, d["ip"], {}
+        self.blink, self.st, self.t0 = False, None, time.time() + (id(self) % 50) / 25.0
+        self.grid_columnconfigure(2, weight=1)
+        self.bar = ctk.CTkFrame(self, width=6, corner_radius=3, fg_color=C["line"])
+        self.bar.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(10, 0), pady=12)
+        self.dot = PulseDot(self, "white")
+        self.dot.grid(row=0, column=1, rowspan=2, padx=(12, 8))
+        self.name = label(self, "", 15, "bold", anchor="w")
+        self.name.grid(row=0, column=2, sticky="sw", pady=(11, 0))
+        self.sub = label(self, "", 12, color=C["mu"], anchor="w")
+        self.sub.grid(row=1, column=2, sticky="nw", pady=(0, 11))
+        self.when = label(self, "", 12, color=C["mu"], anchor="e")
+        self.when.grid(row=0, column=3, rowspan=2, padx=(6, 10))
+        self.info = ctk.CTkButton(self, text="Info aus", width=82, height=30, corner_radius=15, font=font(12, "bold"),
+                                  fg_color="#EEF2F8", hover_color=C["sky2"], text_color=C["mu"], command=self.toggle_info)
+        self.info.grid(row=0, column=4, rowspan=2, padx=4)
+        self.chip = ctk.CTkButton(self, text="…", width=74, height=34, corner_radius=17, font=font(13, "bold"),
+                                  fg_color="#EEF2F8", hover_color=C["sky2"], text_color=C["mu"], command=self.open)
+        self.chip.grid(row=0, column=5, rowspan=2, padx=(4, 14))
+        for w in (self, self.name, self.sub, self.when):
+            w.bind("<Button-1>", lambda e: self.open())
+            try:
+                w.configure(cursor="hand2")
+            except Exception:
+                pass
+        K.ANIM.add(self._frame)
+
+    def open(self):
+        if self.blink:                                   # Anklicken = gesehen -> Blinken endet
+            self.blink = False
+            self.app.post("/api/ack", {"ip": self.ip})
+            self._paint(1.0)
+        self.app.show_info(self.ip)
+
+    def toggle_info(self):
+        on = self.c.get("info_on")
+        self.app.post("/api/device", {"ip": self.ip, "meldung": "nein" if on else "ja"},
+                      ok=("Info ausgeschaltet" if on else "Info eingeschaltet") + f" für {self.ip}")
+        self.c["info_on"] = not on                       # sofort zeigen, der naechste Abruf bestaetigt es
+        self._paint_info()
+
+    def _paint_info(self):
+        on = self.c.get("info_on")
+        self.info.configure(text="Info an" if on else "Info aus", fg_color=C["sky2"] if on else "#EEF2F8",
+                            text_color=C["blue2"] if on else C["mu"])
+
+    def _paint(self, k):
+        """k: 0..1 - Helligkeit der Marke (beim Blinken wechselnd)."""
+        if self.st == "EIN":
+            self.chip.configure(fg_color=mix(C["okbg"], C["ok"], 0.85 * (1 - k)), text_color=mix("#FFFFFF", C["ok"], k) if k < 0.5 and self.blink else C["ok"])
+        elif self.st == "AUS":
+            self.chip.configure(fg_color=mix(C["badbg"], C["bad"], 0.85 * (1 - k)), text_color=mix("#FFFFFF", C["bad"], k) if k < 0.5 and self.blink else C["bad"])
+
+    def _frame(self, now):
+        try:
+            if not self.winfo_exists():
+                return False
+            if self.blink:
+                self._paint(0.5 + 0.5 * math.sin((now - self.t0) * 6.0))
+        except tk.TclError:
+            return False
+
+    def update(self, d):
+        st = d.get("status")
+        self.st = st
+        self.dot.set(st)
+        self.blink = bool(d.get("blink")) and st in ("EIN", "AUS")
+        self.c["info_on"] = d.get("meldung") == "ja"
+        self._paint_info()
+        self._set("n", self.name, text=dev_name(d))
+        mac = f"  ·  {d['verf']} % erreichbar" if d.get("verf") is not None else ""
+        self._set("s", self.sub, text=d["ip"] + mac)
+        col = {"EIN": C["ok"], "AUS": C["bad"]}.get(st, C["line"])
+        if self.c.get("bar") != col:
+            self.c["bar"] = col
+            self.bar.configure(fg_color=col)
+        if st == "EIN":
+            self._set("w", self.when, text=f"seit {d.get('dauer', '')}" + (f" · {d['ms']:.0f} ms" if d.get("ms") else ""))
+            self._set("c", self.chip, text="EIN")
+        elif st == "AUS":
+            self._set("w", self.when, text=f"seit {fmt_dur(time.time() - d['since'])}" if d.get("since") else "")
+            self._set("c", self.chip, text="AUS")
+        else:
+            self._set("w", self.when, text="")
+            self._set("c", self.chip, text="…")
+        if not self.blink:
+            self._paint(1.0)
+
+    def _set(self, key, widget, **kw):
+        if self.c.get(key) != kw:
+            self.c[key] = kw
+            widget.configure(**kw)
+
+
+class HomePage(ctk.CTkFrame):
+    """Startseite: nur die Geraete (EIN/AUS) als Liste, darunter ein Feld, ob neue Geraete gefunden wurden."""
+
+    def __init__(self, master, app):
+        super().__init__(master, fg_color="transparent")
+        self.app, self.filter, self.t0 = app, "alle", time.time()
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 10))
+        left = ctk.CTkFrame(top, fg_color="transparent")
+        left.pack(side="left")
+        label(left, "Geräte", 30, "bold", anchor="w").pack(anchor="w")
+        self.sublbl = label(left, "", 13, color=C["mu"], anchor="w")
+        self.sublbl.pack(anchor="w")
+        self.chips = {}
+        for k, txt in (("AUS", "AUS"), ("EIN", "EIN"), ("alle", "Alle")):
+            b = ctk.CTkButton(top, text=txt, width=96, height=40, corner_radius=20, font=font(14, "bold"),
+                              command=lambda k=k: self.set_filter(k))
+            b.pack(side="right", padx=4)
+            self.chips[k] = b
+        self.banner = ctk.CTkFrame(self, fg_color=C["warnbg"], corner_radius=14, border_width=1, border_color="#F5D48A")
+        self.banner_lbl = label(self.banner, "", 13, "bold", "#8A5A00", anchor="w")
+        self.banner_lbl.pack(side="left", padx=16, pady=10)
+        button(self.banner, "Alarm bestätigen", app.ack_alarms, "primary", width=150, height=30).pack(side="right", padx=12)
+        self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0,
+                                             scrollbar_button_color=C["sky2"], scrollbar_button_hover_color=C["blue"])
+        self.scroll.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
+        self.list = RowList(self.scroll, lambda p, d: HomeCard(p, d, app), "Noch keine Geräte. Über das Menü „Geräte verwalten“ eintragen oder das Netz scannen.", 4)
+        # Info-Feld unten: neue Geraete gefunden?
+        self.neu = ctk.CTkFrame(self, fg_color="white", corner_radius=18, border_width=1, border_color=C["line"])
+        self.neu.grid(row=3, column=0, sticky="ew", padx=6, pady=(10, 4))
+        self.neu.grid_columnconfigure(1, weight=1)
+        self.nbadge = ctk.CTkLabel(self.neu, text="✓", width=44, height=44, corner_radius=22, font=font(18, "bold"),
+                                   fg_color=C["okbg"], text_color=C["ok"])
+        self.nbadge.grid(row=0, column=0, rowspan=2, padx=(16, 12), pady=14)
+        self.nt = label(self.neu, "Keine neuen Geräte gefunden", 15, "bold", anchor="w")
+        self.nt.grid(row=0, column=1, sticky="sw", pady=(14, 0))
+        self.ns = label(self.neu, "Das Netz wird automatisch durchsucht.", 12, color=C["mu"], anchor="w")
+        self.ns.grid(row=1, column=1, sticky="nw", pady=(0, 14))
+        self.nbtn = button(self.neu, "Ansehen", lambda: app.show("neu"), "primary", width=110, height=36)
+        self.nbtn.grid(row=0, column=2, rowspan=2, padx=16)
+        self.nbtn.grid_remove()
+        self.n_new = 0
+        K.ANIM.add(self._pulse)
+        self.set_filter("alle")
+
+    def _pulse(self, now):
+        try:
+            if not self.winfo_exists():
+                return False
+            if self.n_new and self.winfo_ismapped():
+                k = 0.5 + 0.5 * math.sin((now - self.t0) * 5.0)
+                self.nbadge.configure(fg_color=mix("#FFFFFF", C["blue"], 0.25 + 0.75 * k), text_color="white")
+        except tk.TclError:
+            return False
+
+    def set_filter(self, k):
+        self.filter = k
+        for kk, b in self.chips.items():
+            on = kk == k
+            col = {"AUS": C["bad"], "EIN": C["ok"], "alle": C["blue"]}[kk]
+            b.configure(fg_color=col if on else {"AUS": C["badbg"], "EIN": C["okbg"], "alle": C["sky"]}[kk],
+                        hover_color=col, text_color="white" if on else col)
+        self.refresh()
+
+    def refresh(self):
+        D = self.app.D
+        st = D.get("state")
+        if not st:
+            return
+        devs = st["devices"]
+        up = sum(1 for d in devs if d["status"] == "EIN")
+        dn = sum(1 for d in devs if d["status"] == "AUS")
+        self.chips["EIN"].configure(text=f"{up}  EIN")
+        self.chips["AUS"].configure(text=f"{dn}  AUS")
+        self.chips["alle"].configure(text=f"Alle  {len(devs)}")
+        where = "diesem PC" if self.app.gui["mode"] == "lokal" else "dem NAS"
+        self.sublbl.configure(text=f"Prüfung alle {st['interval']} s von {where} aus  ·  rot/grün blinkt, bis du die Karte anklickst")
+        order = {"AUS": 0, "EIN": 1}
+        show = [d for d in devs if self.filter == "alle" or d["status"] == self.filter]
+        self.list.sync(sorted(show, key=lambda d: (not d.get("blink"), order.get(d["status"], 2), dev_name(d).lower())), lambda d: d["ip"])
+        al = len(self.app.alarms)
+        if al:
+            self.banner_lbl.configure(text=f"⚠  {al} Gerät{'e' if al > 1 else ''} mit hoher Priorität offline – der Alarmton wiederholt sich")
+            self.banner.grid(row=2, column=0, sticky="ew", padx=6, pady=(8, 0))
+        else:
+            self.banner.grid_forget()
+        new = [x for x in D.get("neu", []) if x["neu"]]
+        self.n_new = len(new)
+        if new:
+            self.nt.configure(text=f"{len(new)} neue{'s' if len(new) == 1 else ''} Gerät{'' if len(new) == 1 else 'e'} gefunden")
+            self.ns.configure(text=", ".join((x.get("name") or x["ip"]) for x in new[:3]) + (" …" if len(new) > 3 else ""))
+            self.nbtn.grid()
+            self.neu.configure(border_color=C["blue"])
+        else:
+            self.nt.configure(text="Keine neuen Geräte gefunden")
+            self.ns.configure(text="Das Netz wird automatisch durchsucht.")
+            self.nbadge.configure(text="✓", fg_color=C["okbg"], text_color=C["ok"])
+            self.nbtn.grid_remove()
+            self.neu.configure(border_color=C["line"])
+        if new:
+            self.nbadge.configure(text="!")
+
+
 # ---------------------------------------------------------------- Seite: Geraete (Auswahl + Scan auf Knopfdruck)
 class DevicesPage(Page):
     title, subtitle = "Geräte", "Nur die gewählten Geräte werden überwacht – die Adressliste erscheint erst nach einem Scan"
@@ -1675,7 +1880,7 @@ def tray_image(color, dot=None):
     return im
 
 
-NAV = [("dash", "⌂", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage), ("funk", "✺", "Funk-Umgebung", FunkPage),
+NAV = [("home", "⌂", "Geräte", HomePage), ("dash", "▦", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage), ("funk", "✺", "Funk-Umgebung", FunkPage),
        ("hist", "◷", "Verlauf", HistoryPage), ("log", "≡", "Protokoll", LogPage), ("sound", "♪", "Töne & Priorität", SoundPage),
        ("set", "⚙", "Einstellungen", SettingsPage)]
 
@@ -1714,7 +1919,7 @@ class App(ctk.CTk):
         threading.Thread(target=self.funk_scanner, daemon=True).start()
         self.after(100, self.pump)
         self.after(1000, self.alarm_tick)
-        self.show("dash")
+        self.show("home")
         if self.gui["mode"] == "nas" and not self.gui["nas_url"]:
             self.show("set")
         if start_hidden and self.tray:
@@ -1755,33 +1960,118 @@ class App(ctk.CTk):
 
     # ---- Aufbau
     def build_ui(self):
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
-        side = ctk.CTkFrame(self, fg_color=C["blue"], corner_radius=0, width=232)
-        side.grid(row=0, column=0, sticky="nsew")
-        side.grid_propagate(False)
-        logo = tk.Canvas(side, width=232, height=96, bg=C["blue"], highlightthickness=0)
-        logo.pack()
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+        bar = ctk.CTkFrame(self, fg_color=C["blue"], corner_radius=0, height=64)
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid_propagate(False)
+        bar.grid_columnconfigure(3, weight=1)
+        logo = tk.Canvas(bar, width=44, height=44, bg=C["blue"], highlightthickness=0)
+        logo.grid(row=0, column=0, padx=(18, 8), pady=10)
         self.logo = logo
-        logo.create_oval(22, 26, 62, 66, outline="white", width=3)
-        logo.create_oval(34, 38, 50, 54, outline="white", width=3)
-        logo.create_oval(40, 44, 44, 48, fill="white", outline="white")
-        logo.create_text(76, 36, text="IP Monitor", anchor="w", fill="white", font=(K.FONT, 16, "bold"))
-        logo.create_text(76, 58, text="Netzwerk im Blick", anchor="w", fill="#CFE0FF", font=(K.FONT, 9))
-        self.navb = {}
-        for key, ic, txt, _ in NAV:
-            b = ctk.CTkButton(side, text=f"  {ic}   {txt}", anchor="w", height=44, corner_radius=14, fg_color="transparent", hover_color="#4D80FF",
-                              text_color="white", font=font(14, "bold"), command=lambda k=key: self.show(k))
-            b.pack(fill="x", padx=14, pady=2)
-            self.navb[key] = b
-        ctk.CTkFrame(side, fg_color="transparent").pack(fill="both", expand=True)
-        self.conn = ctk.CTkLabel(side, text="", font=font(12), text_color="#DCE8FF", anchor="w", justify="left", wraplength=190)
-        self.conn.pack(fill="x", padx=20, pady=(0, 6))
-        label(side, f"Version {VERSION}", 11, color="#BBD0FF", anchor="w").pack(fill="x", padx=20, pady=(0, 16))
+        logo.create_oval(5, 5, 39, 39, outline="white", width=3)
+        logo.create_oval(14, 14, 30, 30, outline="white", width=3)
+        logo.create_oval(20, 20, 24, 24, fill="white", outline="white")
+        self.back = ctk.CTkButton(bar, text="‹  Geräte", width=96, height=36, corner_radius=18, fg_color="#4D80FF", hover_color="#6B94FF",
+                                  text_color="white", font=font(13, "bold"), command=lambda: self.show("home"))
+        self.ttl = label(bar, "IP Monitor", 20, "bold", "white", anchor="w")
+        self.ttl.grid(row=0, column=2, padx=(2, 12), sticky="w")
+        self.conn = ctk.CTkLabel(bar, text="", font=font(12), text_color="#DCE8FF", anchor="e", justify="right")
+        self.conn.grid(row=0, column=3, padx=12, sticky="e")
+        self.menub = ctk.CTkButton(bar, text="☰  Menü", width=104, height=38, corner_radius=19, fg_color="white", hover_color=C["sky"],
+                                   text_color=C["blue2"], font=font(14, "bold"), command=self.toggle_drawer)
+        self.menub.grid(row=0, column=4, padx=(4, 18))
         self.main = ctk.CTkFrame(self, fg_color="transparent")
-        self.main.grid(row=0, column=1, sticky="nsew", padx=(18, 12), pady=(14, 12))
+        self.main.grid(row=1, column=0, sticky="nsew", padx=(22, 14), pady=(14, 12))
         self.main.grid_columnconfigure(0, weight=1)
         self.main.grid_rowconfigure(0, weight=1)
+        self.build_drawer()
+
+    # ---- Menue von rechts mit aufklappbaren Gruppen
+    GROUPS = [("Geräte", [("dash", "Übersicht"), ("devices", "Geräte verwalten"), ("neu", "Neue Geräte")]),
+              ("Netzwerk", [("funk", "Funk-Umgebung"), ("hist", "Verlauf"), ("log", "Protokoll")]),
+              ("Einstellungen", [("sound", "Töne & Priorität"), ("set", "Einstellungen")])]
+
+    def build_drawer(self):
+        self.drawer_open, self.drawer_x = False, 0.0
+        self.bind_all("<Button-1>", self._outside_click, add="+")
+        self.drawer = ctk.CTkFrame(self, fg_color="white", corner_radius=0, width=320, border_width=0)
+        self.drawer.pack_propagate(False)
+        head = ctk.CTkFrame(self.drawer, fg_color=C["blue"], corner_radius=0, height=64)
+        head.pack(fill="x")
+        label(head, "Menü", 20, "bold", "white", anchor="w").pack(side="left", padx=20, pady=16)
+        ctk.CTkButton(head, text="✕", width=38, height=38, corner_radius=19, fg_color="#4D80FF", hover_color="#6B94FF", text_color="white",
+                      font=font(15, "bold"), command=self.close_drawer).pack(side="right", padx=14)
+        body = ctk.CTkScrollableFrame(self.drawer, fg_color="transparent", scrollbar_button_color=C["sky2"])
+        body.pack(fill="both", expand=True, padx=8, pady=8)
+        self.navb, self.groups = {}, {}
+        self.navb["home"] = ctk.CTkButton(body, text="⌂   Geräte (Start)", anchor="w", height=46, corner_radius=14, fg_color="transparent",
+                                          hover_color=C["sky"], text_color=C["ink"], font=font(14, "bold"), command=lambda: self.show("home"))
+        self.navb["home"].pack(fill="x", padx=6, pady=(2, 6))
+        for gname, items in self.GROUPS:
+            hb = ctk.CTkButton(body, text=f"▸   {gname}", anchor="w", height=44, corner_radius=14, fg_color=C["sky"], hover_color=C["sky2"],
+                               text_color=C["blue2"], font=font(14, "bold"))
+            hb.pack(fill="x", padx=6, pady=(4, 0))
+            box = ctk.CTkFrame(body, fg_color="transparent")
+            self.groups[gname] = [hb, box, False]
+            hb.configure(command=lambda g=gname: self.toggle_group(g))
+            for key, txt in items:
+                b = ctk.CTkButton(box, text=txt, anchor="w", height=40, corner_radius=12, fg_color="transparent", hover_color=C["sky"],
+                                  text_color=C["ink"], font=font(13, "bold"), command=lambda k=key: self.show(k))
+                b.pack(fill="x", padx=(22, 6), pady=1)
+                self.navb[key] = b
+        ctk.CTkFrame(body, height=1, fg_color=C["line"]).pack(fill="x", padx=10, pady=12)
+        button(body, "Netz scannen", lambda: (self.close_drawer(), self.go_scan()), "primary", height=40).pack(fill="x", padx=8, pady=3)
+        button(body, "Mini-Fenster", lambda: (self.close_drawer(), self.open_mini()), "soft", height=40).pack(fill="x", padx=8, pady=3)
+        label(self.drawer, f"Version {VERSION}", 11, color=C["mu"], anchor="w").pack(fill="x", padx=22, pady=(0, 12))
+        self.toggle_group("Geräte")
+
+    def toggle_group(self, g, force=None):
+        hb, box, openg = self.groups[g]
+        openg = (not openg) if force is None else force
+        self.groups[g][2] = openg
+        hb.configure(text=("▾   " if openg else "▸   ") + g)
+        if openg:
+            box.pack(fill="x", after=hb)
+        else:
+            box.pack_forget()
+
+    def toggle_drawer(self):
+        self.close_drawer() if self.drawer_open else self.open_drawer()
+
+    def open_drawer(self):
+        self.drawer_open = True
+        self.drawer.place(relx=1.0, y=0, relheight=1, anchor="ne", x=int(320 * (1 - self.drawer_x)))
+        self.drawer.lift()
+        self._slide(1.0)
+
+    def close_drawer(self):
+        if self.drawer_open:
+            self.drawer_open = False
+            self._slide(0.0)
+
+    def _outside_click(self, e):
+        if not self.drawer_open:
+            return
+        w = e.widget
+        while w is not None:
+            if w is self.drawer or w is self.menub:
+                return
+            w = getattr(w, "master", None)
+        self.close_drawer()
+
+    def _slide(self, to):
+        a = self.drawer_x
+
+        def mv(p):
+            try:
+                self.drawer_x = a + (to - a) * p
+                self.drawer.place_configure(x=int(320 * (1 - self.drawer_x)))
+                if p >= 1 and to == 0.0 and not self.drawer_open:
+                    self.drawer.place_forget()
+            except tk.TclError:
+                pass
+        K.ANIM.tween(0.22, mv)
 
     def splash(self):
         sp = tk.Canvas(self, bg=C["blue"], highlightthickness=0)
@@ -1823,12 +2113,21 @@ class App(ctk.CTk):
         self.cur = name
         pg = self.pages[name]
         if name == "funk":
-            self.navb["funk"].configure(text="  ✺   Funk-Umgebung")
+            self.navb["funk"].configure(text="Funk-Umgebung")
         pg.grid(row=0, column=0, sticky="nsew")
         pg.refresh()
+        titles = {k: t for k, _, t, _ in NAV}
+        titles.update({"devices": "Geräte verwalten", "dash": "Übersicht"})
+        if name == "home":
+            self.back.grid_forget()
+            self.ttl.configure(text="IP Monitor")
+        else:
+            self.back.grid(row=0, column=1, padx=(2, 8))
+            self.ttl.configure(text=titles.get(name, name))
         for k, b in self.navb.items():
             on = k == name
-            b.configure(fg_color="white" if on else "transparent", text_color=C["blue2"] if on else "white", hover_color="white" if on else "#4D80FF")
+            b.configure(fg_color=C["sky2"] if on else ("transparent" if k != "home" else "transparent"), text_color=C["blue2"] if on else C["ink"])
+        self.close_drawer()
         pg.grid_configure(padx=(28, 0))
 
         def mv(p):
@@ -1963,7 +2262,7 @@ class App(ctk.CTk):
                     print("Seitenfehler:", e, file=sys.stderr)
             self.update_tray()
             n = sum(1 for x in self.D.get("neu", []) if x["neu"])
-            self.navb["neu"].configure(text=f"  ✚   Neue Geräte" + (f"   ● {n}" if n else ""))
+            self.navb["neu"].configure(text="Neue Geräte" + (f"   ● {n}" if n else ""))
         self.after(120, self.pump)
 
     # ---- Ereignisse: Toene, Meldungen, Alarm
@@ -1987,7 +2286,7 @@ class App(ctk.CTk):
                 if F["cfg"].get("ton"):
                     self.play(F["cfg"]["ton"])
                 if self.cur != "funk":
-                    self.navb["funk"].configure(text="  ✺   Funk-Umgebung   ●")
+                    self.navb["funk"].configure(text="Funk-Umgebung   ●")
         self.funk_last = max(self.funk_last, last)
 
     def on_state(self):
@@ -2044,9 +2343,10 @@ class App(ctk.CTk):
     def ack_alarms(self):
         self.acked |= set(self.alarms)
         self.alarms.clear()
-        pg = self.pages.get("dash")
-        if pg:
-            pg.refresh()
+        for k in ("home", "dash"):
+            pg = self.pages.get(k)
+            if pg:
+                pg.refresh()
 
     def notify(self, title, text):
         if self.tray:
