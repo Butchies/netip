@@ -1235,6 +1235,38 @@ class NeuPage(Page):
 
 
 # ---------------------------------------------------------------- Seite: Funk-Umgebung (WLAN + Bluetooth)
+class SigBar(tk.Canvas):
+    """Reichweiten-Leiste wie der Verlaufsbalken: 12 Segmente, links rot (weit weg) über gelb bis grün (nah)."""
+    N = 12
+
+    @staticmethod
+    def farbe(i, n=12):
+        a, b, c = (229, 72, 77), (245, 184, 0), (22, 163, 74)
+        t = i / max(1, n - 1)
+        u, v = (a, b) if t < .5 else (b, c)
+        k = t * 2 if t < .5 else (t - .5) * 2
+        return "#%02x%02x%02x" % tuple(int(u[j] + (v[j] - u[j]) * k) for j in range(3))
+
+    def __init__(self, master, width=220, height=16, **kw):
+        super().__init__(master, width=width, height=height, bg=kw.pop("bg", "white"), highlightthickness=0, bd=0)
+        self.w, self.h = width, height
+        self.set(None)
+
+    def set(self, rssi, gone=False):
+        self.delete("all")
+        pr = funk.staerke_prozent(rssi) if rssi is not None else 0
+        full = round(pr / 100 * self.N) if rssi is not None else 0
+        gap = 3
+        sw = (self.w - gap * (self.N - 1)) / self.N
+        for i in range(self.N):
+            x0 = i * (sw + gap)
+            on = i < full
+            col = self.farbe(i) if on else "#E3EAF6"
+            if on and gone:
+                col = "#" + "".join("%02x" % int(int(self.farbe(i)[j:j + 2], 16) * .45 + 255 * .55) for j in (1, 3, 5))
+            self.create_rectangle(x0, 0, x0 + sw, self.h, fill=col, outline="", width=0)
+
+
 class FunkInfoWin(ctk.CTkToplevel):
     """Alle Angaben zu einem WLAN-Netz / Bluetooth-Geraet (Klick auf den Namen in der Funk-Liste)."""
 
@@ -1244,8 +1276,40 @@ class FunkInfoWin(ctk.CTkToplevel):
         self.geometry("520x560")
         self.configure(fg_color=C["bg"])
         self.after(200, lambda: self.lift())
+        self.app, self.key, self.sig = app, d["key"], None
+        self._build(d)
+        self.after(3000, self._live)
+
+    def _live(self):
+        """Haelt das Fenster im Hintergrund aktuell (neue Signalstaerke, Zeiten, Status)."""
+        try:
+            if not self.winfo_exists():
+                return
+            d = next((x for x in ((self.app.D.get("funk") or {}).get("dev") or []) if x.get("key") == self.key), None)
+            if d:
+                sig = repr(sorted((k, v) for k, v in d.items() if not isinstance(v, (dict, list))))
+                if sig != self.sig:
+                    self.sig = sig
+                    for w in self.winfo_children():
+                        w.destroy()
+                    self._build(d)
+            self.after(3000, self._live)
+        except Exception:
+            pass
+
+    def _build(self, d):
+        app = self.app
         ts = lambda t: time.strftime("%d.%m.%Y %H:%M:%S", time.localtime(t)) if t else ""
         label(self, ("WLAN  ·  " if d["typ"] == "wlan" else "Bluetooth  ·  ") + d["anzeige"], 18, "bold", anchor="w", wraplength=470, justify="left").pack(fill="x", padx=22, pady=(18, 8))
+        lr = d["rssi"] if d.get("in_range") and d.get("rssi") is not None else d.get("lrssi")
+        sb = card(self, corner_radius=12)
+        sb.pack(fill="x", padx=16, pady=(0, 6))
+        sbar = SigBar(sb, width=440, height=18)
+        sbar.pack(padx=14, pady=(10, 4))
+        sbar.set(lr, gone=not d.get("in_range"))
+        sl = label(sb, ("" if d.get("in_range") else "zuletzt ") + (f"{lr} dBm · {funk.entfernung_text(lr, d['typ'])}" if lr is not None else "kein Signal"), 12, "bold", anchor="w")
+        sl.pack(fill="x", padx=16, pady=(0, 4))
+        label(sb, "rot = weit weg vom Router/PC  ·  gelb = mittel  ·  grün = nah", 10, color=C["mu"], anchor="w").pack(fill="x", padx=16, pady=(0, 10))
         box = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=C["sky2"])
         box.pack(fill="both", expand=True, padx=10)
         rows = [("Kategorie", d["kat"]), ("MAC-Adresse", d["mac"]), ("Hersteller", d.get("vendor", "")), ("Kanal", d.get("kanal", "")),
@@ -1271,7 +1335,7 @@ class FunkRow(ctk.CTkFrame):
         self.typ = badge(self, "WLAN", "white", C["blue"], 11)
         self.typ.grid(row=0, column=0, rowspan=2, padx=(14, 8), pady=12)
         self.bd = badge(self, "NEU", "white", C["warn"], 10)
-        self.bar = ctk.CTkProgressBar(self, width=70, height=8, progress_color=C["blue"], fg_color=C["sky2"])
+        self.bar = SigBar(self, width=84, height=10)
         self.bar.grid(row=0, column=1, rowspan=2, padx=6)
         self.n = label(self, "", 14, "bold", anchor="w")
         self.n.grid(row=0, column=2, sticky="sw", pady=(9, 0), padx=6)
@@ -1329,11 +1393,10 @@ class FunkRow(ctk.CTkFrame):
             info.append(d["sicher"])
         self.s.configure(text="  ·  ".join(info))
         if d["in_range"]:
-            self.bar.set(funk.staerke_prozent(d["rssi"]) / 100)
-            self.bar.configure(progress_color=C["ok"] if d["rssi"] is not None and d["rssi"] > -65 else C["blue"])
+            self.bar.set(d["rssi"])
             self.sig.configure(text=f"{d['rssi']} dBm\n{funk.entfernung_text(d['rssi'], d['typ'])}", text_color=C["blue2"])
         else:
-            self.bar.set(0)
+            self.bar.set(d.get("lrssi"), gone=True)
             self.sig.configure(text="außer Reichweite\nzuletzt " + time.strftime("%d.%m. %H:%M", time.localtime(d.get("last", 0))) if d.get("last") else "außer Reichweite", text_color=C["mu"])
         self.w.configure(text="✓ Überwacht" if d["watch"] else "Überwachen", fg_color=C["blue"] if d["watch"] else C["sky"],
                          text_color="white" if d["watch"] else C["blue2"])
@@ -1538,6 +1601,8 @@ class WohnungPage(Page):
         self.hl.pack(fill="x", padx=14, pady=(0, 4))
         self.info = label(left, "", 11, "bold", C["ink"], anchor="w", justify="left", wraplength=236)
         self.info.pack(fill="x", padx=14, pady=(0, 4))
+        self.sigbar = SigBar(left, width=224, height=14, bg=C["bg"])
+        self.sigtxt = label(left, "", 10, color=C["mu"], anchor="w")
         self.act_fr = ctk.CTkFrame(left, fg_color="transparent")
         self.act_fr.pack(fill="x", padx=12, pady=(0, 4))
         zr = ctk.CTkFrame(left, fg_color="transparent")
@@ -2267,6 +2332,15 @@ class WohnungPage(Page):
         else:
             t = m["label"] + ("" if m["kind"] != "ip" else "  ·  " + str(m.get("key")))
         self.info.configure(text=t)
+        self.sigbar.pack_forget()
+        self.sigtxt.pack_forget()
+        if fd and m["kind"] in ("ble", "wlan"):
+            lr = fd["rssi"] if fd.get("in_range") and fd.get("rssi") is not None else self.lastr(fd)
+            if lr is not None:
+                self.sigbar.set(lr, gone=not fd.get("in_range"))
+                self.sigtxt.configure(text=("" if fd.get("in_range") else "zuletzt ") + f"{lr} dBm  ·  rot weit weg → grün nah")
+                self.sigbar.pack(padx=14, pady=(0, 2), anchor="w", before=self.act_fr)
+                self.sigtxt.pack(fill="x", padx=14, pady=(0, 4), before=self.act_fr)
         for w in self.act_fr.winfo_children():
             w.destroy()
         if fd:
