@@ -234,6 +234,9 @@ def run_check(d):
         s = state.setdefault(ip, {"status": None, "since": now, "ms": None, "fails": 0,
                                   "checks": 0, "okc": 0, "last": 0, "hist": []})
         st = STAT.setdefault(ip, {"on_ts": 0, "off_ts": 0, "on_dur": 0, "off_dur": 0, "tot_on": 0, "tot_off": 0})
+        prev_on = st.get("on_ts", 0)
+        if s["status"] is None and st.get("st") in ("EIN", "AUS") and st.get("since"):
+            s["status"], s["since"] = st["st"], st["since"]      # nach Neustart: Phase weiterzaehlen, nicht bei 0 anfangen
         dt = min(now - s["last"], 3 * cfg["interval"]) if s["last"] else 0
         s["checks"] += 1
         s["last"] = now
@@ -265,8 +268,13 @@ def run_check(d):
                 if not first:
                     st["on_dur"] = now - s["since"]
                 s["status"], s["since"] = "AUS", now
+                if first and prev_on:
+                    s["since"] = prev_on                          # offline ab dem Moment, in dem es zuletzt antwortete
                 s["blink"] = (not first) and info_on(d)
                 add_log(ip, device_name(d), "AUS", "Start der Überwachung" if first else dur)
+    with LOCK:
+        if s.get("status"):
+            st["st"], st["since"] = s["status"], s["since"]
     if ip not in ip_name_cache:
         try:
             host = (ga.get_hostname(ip) or "").split(".")[0]
@@ -1335,9 +1343,9 @@ function ivBase(d){const st=d.stat||{},now=Date.now()/1000,up=d.status==='EIN',d
  <div class="ivs">${box('Status seit',esc(d.dauer||'–'))}${box('Antwortzeit',d.ms!=null?d.ms+' ms':'–')}${box('Verfügbarkeit',d.verf!=null?d.verf+' %':'–')}${box('Gesamt online',fd(st.tot_on||0))}${box('Gesamt offline',fd(st.tot_off||0))}</div>${spark}`+
  ivSec('Verlauf dieses Geräts',[
   ivRow('Zuletzt online',up?'<b style="color:#0a6638">jetzt online</b>':st.on_ts?esc(ft(st.on_ts))+' <span class="mu">('+ago(st.on_ts)+')</span>':'noch nie gesehen'),
-  ivRow('Letzte Online-Phase',st.on_dur?fd(st.on_dur):''),
+  ivRow(up?'Online-Phase (läuft)':'Letzte Online-Phase',up&&d.since?fd(now-d.since):st.on_dur?fd(st.on_dur):''),
   ivRow('Zuletzt offline',dn?'<b style="color:#9b1c24">jetzt offline</b>':st.off_ts?esc(ft(st.off_ts))+' <span class="mu">('+ago(st.off_ts)+')</span>':'noch nie'),
-  ivRow('Letzte Offline-Phase',st.off_dur?fd(st.off_dur):'')])+
+  ivRow(dn?'Offline-Phase (läuft)':'Letzte Offline-Phase',dn&&d.since?fd(now-d.since):st.off_dur?fd(st.off_dur):'')])+
  ivSec('Überwachung',[ivRow('Priorität',esc(d.prio||'normal')),ivRow('Ton online',esc(d.ton_online||'std')),ivRow('Ton offline',esc(d.ton_offline||'std')),ivRow('Info bei EIN/AUS',d.meldung==='ja'?'<b>an</b>':'aus')])}
 function ivNet(d,router){const pre=d.ip.split('.').slice(0,3).join('.'),same=(S?S.devices:[]).filter(x=>x.ip.startsWith(pre+'.')),on=same.filter(x=>x.status==='EIN').length;
  return ivSec('Netzwerk',[ivRow('IP-Adresse','<span class="mono">'+esc(d.ip)+'</span>'),ivRow('Netz (vermutet)','<span class="mono">'+pre+'.0/24</span>'),
