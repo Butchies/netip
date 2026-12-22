@@ -1337,7 +1337,7 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
 })();
 
 (function(){const q=new URLSearchParams(location.search);if(q.get('app')){const a=$('#appback');a.hidden=false;a.style.display='flex'}
- window.addEventListener('load',function(){setTimeout(function(){try{if(q.get('info'))openInfo(q.get('info'));else if(q.get('log'))openLog('');else if(q.get('open')==='set')$('#setbtn').click();
+ window.addEventListener('load',function(){setTimeout(function(){try{if(q.get('info'))openInfo(q.get('info'));else if(q.get('log'))openLog('');else if(q.get('open')==='set'){$('#setbtn').click();[100,600,1500].forEach(t=>setTimeout(()=>$('#setcard').scrollIntoView(),t))}
   if(location.hash){const h=document.querySelector(location.hash);if(h){h.scrollIntoView();if(h.focus&&h.tagName==='TEXTAREA')h.focus()}}}catch(e){}},900)})})();
 spdMount($('#spdbox'));load();setInterval(load,3000);loadTraffic();setInterval(loadTraffic,3000);loadChart();setInterval(loadChart,15000);
 </script></body></html>
@@ -1589,7 +1589,7 @@ const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
  {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard'],['Wohnung (Grundriss)','/wohnung']]},
  {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
  {id:'speed',t:'Geschwindigkeit (Up/Download)',i:IC.bars,go:'js:spd'},
- {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set'],['Meldungen (Push)',A+'&open=set'],['NAS: Zuhause / Unterwegs','js:app'],['Server aktualisieren','js:upd']]}];
+ {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set#setcard'],['Meldungen (Push)',A+'&open=set#setcard'],['NAS: Zuhause / Unterwegs','js:app'],['Server aktualisieren','js:upd']]}];
 function menu(){$('#menu').innerHTML=G.map(g=>{const o=OPEN===g.id,has=!!g.k;
  return `<button class="g ${o?'o':''}" data-g="${g.id}" ${has?`aria-expanded="${o}"`:''}><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${g.i}"/></svg></span><span class="t">${g.t}</span>${has?'<svg class="ch" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>':''}</button>`+(o&&has?g.k.map(k=>`<button class="k" data-go="${esc(k[1])}">${esc(k[0])}</button>`).join(''):'')}).join('')}
 let SPD_EL=null,SPD_TM=null;
