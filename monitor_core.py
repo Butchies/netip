@@ -1822,10 +1822,13 @@ class H(BaseHTTPRequestHandler):
                         return self.send(200, f.read())
                 except Exception:
                     return self.send(200, "{}")
-            if u.path == "/":
+            if u.path in ("/", "/gross"):
                 extra = {}
                 if q.get("t"):
                     extra["Set-Cookie"] = "ipm_t=" + urllib.parse.quote(q["t"][0]) + "; Path=/; Max-Age=31536000; SameSite=Strict"
+                # Startseite ohne Zusatz = die gewohnte Seite mit Menue und Schnellansicht; /gross = grosse Seite
+                if u.path == "/" and not [k for k in q if k != "t"]:
+                    return self.send(200, MOBILE_HTML, "text/html; charset=utf-8", extra)
                 return self.send(200, HTML, "text/html; charset=utf-8", extra)
             if u.path == "/api/neu":
                 return self.send(200, json.dumps({"liste": neu_list()}))
