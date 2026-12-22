@@ -21,6 +21,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 
+import anmeldung
 import funk
 import gui_kit as K
 import monitor_core as core
@@ -3608,8 +3609,21 @@ class WakePage(Page):
         row2.pack(fill="x")
         button(row2, "Prüfen", lambda: self.check(False), "primary", width=110).pack(side="left", padx=(0, 8))
         button(row2, "Aufwecken einschalten", lambda: self.check(True), "soft", width=200).pack(side="left")
-        self.result = ctk.CTkFrame(chk.inner, fg_color="transparent")
+        self.result = ctk.CTkFrame(chk.inner, fg_color="transparent", height=1)
         self.result.pack(fill="x", pady=(10, 0))
+        anm = self.section("Anmeldung nach dem Aufwachen", "Gilt für diesen PC. Ohne Anmeldung kommt jeder, der davor sitzt, direkt an deine Daten. "
+                           "Nach dem Ändern einmal neu starten.")
+        self.anm_info = label(anm.inner, "Wird geprüft …", 13, "bold", C["mu"], anchor="w", justify="left")
+        self.anm_info.pack(fill="x", pady=(0, 8))
+        row3 = ctk.CTkFrame(anm.inner, fg_color="transparent")
+        row3.pack(fill="x")
+        button(row3, "Prüfen", lambda: self.anmeldung_tun(anmeldung.pruefen), "primary", width=110).pack(side="left", padx=(0, 8))
+        button(row3, "Ohne Anmeldung", lambda: self.anmeldung_tun(lambda: anmeldung.setzen(False)), "soft", width=160).pack(side="left", padx=(0, 8))
+        button(row3, "Mit Anmeldung", lambda: self.anmeldung_tun(lambda: anmeldung.setzen(True)), "ghost", width=160).pack(side="left")
+        if os.name == "nt":
+            self.anmeldung_tun(anmeldung.pruefen)
+        else:
+            self.anm_info.configure(text="Nur unter Windows möglich")
         self.sig, self.loading, self.last = None, False, 0.0
         self.load()
 
@@ -3662,6 +3676,21 @@ class WakePage(Page):
     def remove(self, p):
         if messagebox.askyesno("Löschen", f"{p['name']} aus der Liste entfernen?"):
             self.act({"aktion": "del", "mac": p["mac"]}, "PC entfernt")
+
+    def anmeldung_tun(self, fn):
+        if os.name != "nt":
+            self.app.toast("Nur unter Windows möglich", True)
+            return
+        self.app.bg(fn, self.anmeldung_zeigen)
+
+    def anmeldung_zeigen(self, r):
+        if isinstance(r, Exception):
+            self.app.toast(str(r), True)
+            return
+        a = {True: "Anmeldung nach dem Standby: AKTIVIERT", False: "Anmeldung nach dem Standby: AUS",
+             None: "Anmeldung nach dem Standby: nicht feststellbar"}[r["anmeldung"]]
+        b = "Sperrbild: an" if r["sperrbild"] else "Sperrbild: aus"
+        self.anm_info.configure(text=f"{a}\n{b}", text_color=C["ink"])
 
     def check(self, aktivieren):
         if os.name != "nt":
