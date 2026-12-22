@@ -323,6 +323,8 @@ class Funk:
         with self.lock:
             out = []
             for key, d in self.dev.items():
+                if d.get("ignor") and not d["watch"]:
+                    continue
                 if art == "watch" and not d["watch"]:
                     continue
                 if art in ("wlan", "ble") and d["typ"] != art:
@@ -356,12 +358,16 @@ class Funk:
             d = self.dev.get(key) if key else None
             if a == "watch" and d:
                 d["watch"] = bool(b.get("wert"))
+                if d["watch"]:
+                    d.pop("ignor", None)
                 if d["watch"] and not d.get("usernm") and d.get("name") and not d["name"].startswith("("):
                     d["usernm"] = d["name"]                 # Name dauerhaft behalten, auch wenn das Gerät ihn später nicht mehr sendet
             elif a == "ack":
                 for k, x in self.dev.items():
                     if not key or k == key:
                         x["neu"] = False
+            elif a == "verwerfen" and d:                 # Geraet ausblenden (nicht neu, nicht ueberwacht), bleibt weg
+                d["ignor"], d["neu"], d["watch"] = True, False, False
             elif a == "rename" and d:
                 d["usernm"] = str(b.get("wert", "")).strip()[:80]
             elif a == "kategorie" and d:
