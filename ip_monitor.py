@@ -1323,13 +1323,12 @@ class SigBar(tk.Canvas):
         self.delete("all")
         gap = 3
         sw = (self.w - gap * (self.N - 1)) / self.N
+        mixw = lambda c, k: "#" + "".join("%02x" % int(int(c[j:j + 2], 16) * k + 255 * (1 - k)) for j in (1, 3, 5))
         for i in range(self.N):
             x0 = i * (sw + gap)
             on = i < full
-            col = self.farbe(i) if on else "#E3EAF6"
-            if on and gone:
-                col = "#" + "".join("%02x" % int(int(self.farbe(i)[j:j + 2], 16) * .45 + 255 * .55) for j in (1, 3, 5))
-            self.create_rectangle(x0, 0, x0 + sw, self.h, fill=col, outline="", width=0)
+            col = mixw(self.farbe(i), (.5 if gone else 1) if on else .22)    # die ganze Leiste bleibt sichtbar, der Rest blass
+            self.create_rectangle(x0, 0 if on else self.h * .3, x0 + sw, self.h, fill=col, outline="", width=0)
 
 
 class FunkInfoWin(ctk.CTkToplevel):
@@ -1374,7 +1373,7 @@ class FunkInfoWin(ctk.CTkToplevel):
         sbar.set(lr, gone=not d.get("in_range"))
         sl = label(sb, ("" if d.get("in_range") else "zuletzt ") + (f"{lr} dBm · {funk.entfernung_text(lr, d['typ'])}" if lr is not None else "kein Signal"), 12, "bold", anchor="w")
         sl.pack(fill="x", padx=16, pady=(0, 4))
-        label(sb, "rot = weit weg vom Router/PC  ·  gelb = mittel  ·  grün = nah", 10, color=C["mu"], anchor="w").pack(fill="x", padx=16, pady=(0, 10))
+        label(sb, "links schlecht (weit weg)  ·  Mitte mittel  ·  rechts sehr gut (nah)", 10, color=C["mu"], anchor="w").pack(fill="x", padx=16, pady=(0, 10))
         box = ctk.CTkScrollableFrame(self, fg_color="transparent", scrollbar_button_color=C["sky2"])
         box.pack(fill="both", expand=True, padx=10)
         rows = [("Kategorie", d["kat"]), ("MAC-Adresse", d["mac"]), ("Hersteller", d.get("vendor", "")), ("Kanal", d.get("kanal", "")),
@@ -2403,7 +2402,7 @@ class WohnungPage(Page):
             lr = fd["rssi"] if fd.get("in_range") and fd.get("rssi") is not None else self.lastr(fd)
             if lr is not None:
                 self.sigbar.set(lr, gone=not fd.get("in_range"))
-                self.sigtxt.configure(text=("" if fd.get("in_range") else "zuletzt ") + f"{lr} dBm  ·  rot weit weg → grün nah")
+                self.sigtxt.configure(text=("" if fd.get("in_range") else "zuletzt ") + f"{lr} dBm  ·  links schlecht → rechts gut")
                 self.sigbar.pack(padx=14, pady=(0, 2), anchor="w", before=self.act_fr)
                 self.sigtxt.pack(fill="x", padx=14, pady=(0, 4), before=self.act_fr)
         for w in self.act_fr.winfo_children():
