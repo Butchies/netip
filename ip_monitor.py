@@ -1532,7 +1532,7 @@ class FunkPage(Page):
         return (self.app.D.get("funk") or {}).get("cfg", {})
 
     def leeren(self):
-        if messagebox.askyesno("Liste leeren", "Alle gefundenen WLAN- und Bluetooth-Geräte und die Ereignisse löschen?\nDer nächste Suchlauf beginnt neu, danach werden nur noch neue Geräte als NEU gemeldet."):
+        if messagebox.askyesno("Liste leeren", "Alle nicht überwachten WLAN- und Bluetooth-Geräte und die Ereignisse löschen?\nÜberwachte Geräte bleiben in der Liste. Die gelöschten verschwinden auch vom Radar."):
             self.app.funk_act("leeren")
 
     def set_auto(self):
@@ -2729,10 +2729,14 @@ class WohnungPage(Page):
             if (d.get("watch") or d.get("neu")) and d["key"] not in have:
                 self.plan["marks"].append({"kind": "wlan" if d["typ"] == "wlan" else "ble", "key": d["key"], "label": d["anzeige"], "auto": True})
                 changed = True
+        loaded = (self.app.D.get("funk") or {}).get("dev") is not None
         for k, m in list(have.items()):
             d = next((x for x in devs if x["key"] == k), None)
             if m.get("auto") and d is not None and not d.get("watch") and not d.get("neu"):
                 self.plan["marks"].remove(m)
+                changed = True
+            elif loaded and d is None and m.get("kind") in ("ble", "wlan") and k and not m.get("pin"):
+                self.plan["marks"].remove(m)         # Geraet wurde aus der Liste geleert: auch vom Radar entfernen
                 changed = True
         if changed:
             self.sync_ticks()
