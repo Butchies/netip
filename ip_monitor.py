@@ -2734,6 +2734,9 @@ class WohnungPage(Page):
             if m.get("auto") and d is not None and not d.get("watch") and not d.get("neu"):
                 self.plan["marks"].remove(m)
                 changed = True
+            elif d is not None and d.get("anzeige") and m.get("label") != d["anzeige"] and m.get("kind") in ("ble", "wlan"):
+                m["label"] = d["anzeige"]            # Name aktuell halten (z. B. Hersteller statt "ohne Namen")
+                changed = True
             elif loaded and d is None and m.get("kind") in ("ble", "wlan") and k and not m.get("pin"):
                 self.plan["marks"].remove(m)         # Geraet wurde aus der Liste geleert: auch vom Radar entfernen
                 changed = True

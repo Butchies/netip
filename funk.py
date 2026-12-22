@@ -331,7 +331,13 @@ class Funk:
                     continue
                 x = dict(d)
                 x["key"] = key
-                x["anzeige"] = d.get("usernm") or d["name"]
+                nm = d["name"]
+                if not d.get("usernm") and (not nm.strip() or nm.strip().lower() in ("(ohne namen)", "(versteckt)", "(hidden)")):
+                    # ohne eigenen Namen: Hersteller/Art und Ende der MAC zeigen, damit man das Geraet erkennt
+                    v = d.get("vendor") or ""
+                    base = (v + "-Gerät") if v else ("Verstecktes WLAN" if d["typ"] == "wlan" else "Unbekanntes Bluetooth-Gerät")
+                    nm = base + " …" + str(d.get("mac", key))[-5:]
+                x["anzeige"] = d.get("usernm") or nm
                 x["kat"] = d.get("kat_user") or kategorie_raten(d["typ"], d["name"], d.get("vendor", ""))
                 x["kat_auto"] = not d.get("kat_user")
                 out.append(x)
