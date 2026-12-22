@@ -1227,7 +1227,7 @@ function spdMount(el){SPD_EL=el;spdRender();clearInterval(SPD_TM);SPD_TM=setInte
 function ivSec(t,rows){const h=rows.join('');return h?`<h3>${t}</h3><table class="ivt">${h}</table>`:''}
 function ivBase(d){const st=d.stat||{},now=Date.now()/1000,up=d.status==='EIN',dn=d.status==='AUS';
  const box=(k,v)=>`<div><span class="mu" style="font-size:12px">${k}</span><b>${v}</b></div>`;
- const spark=(d.hist||[]).length?`<div class="sp" style="margin:4px 0">${d.hist.map(v=>`<span style="height:${dn?4:6+Math.min(30,v*2)}px"></span>`).join('')}</div>`:'';
+ const hh=(d.hist||[]).slice(-12),spark=hh.length?`<div class="sp" style="margin:4px 0">${Array(12-hh.length).fill('<span style="height:4px;background:#E3EAF6;opacity:1"></span>').join('')}${hh.map(v=>`<span style="height:${dn?4:6+Math.min(30,v*2)}px"></span>`).join('')}</div>`:'';
  return `<div class="row" style="gap:10px"><span class="bdg">${esc(d.status||'…')}</span><b style="font-size:18px">${esc(d.name||d.auto||'Unbenannt')}</b><span class="mono mu">${esc(d.ip)}</span></div>
  <div class="ivs">${box('Status seit',esc(d.dauer||'–'))}${box('Antwortzeit',d.ms!=null?d.ms+' ms':'–')}${box('Verfügbarkeit',d.verf!=null?d.verf+' %':'–')}${box('Gesamt online',fd(st.tot_on||0))}${box('Gesamt offline',fd(st.tot_off||0))}</div>${spark}`+
  ivSec('Verlauf dieses Geräts',[
