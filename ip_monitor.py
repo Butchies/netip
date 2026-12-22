@@ -3817,9 +3817,16 @@ class App(ctk.CTk):
         if self.gui["mode"] == "nas" and not self.gui["nas_url"]:
             self.show("set")
         if start_hidden and self.tray:
-            self.withdraw()
+            self.withdraw()                                          # beim Hochfahren nur das Mini-Fenster
+            start_mini = True
         else:
             self.splash()
+        if os.name == "nt":                                          # startet Windows uns neu, dann ebenfalls im Hintergrund
+            try:
+                import ctypes
+                ctypes.windll.kernel32.RegisterApplicationRestart("--tray", 0)
+            except Exception:
+                pass
         if start_mini:
             self.after(900, self.open_mini)
 
@@ -4448,7 +4455,8 @@ def main():
     v = ctrl_send("VERSION")
     if v:                                                            # laeuft schon
         if v == VERSION:
-            ctrl_send("MINI" if mini else "SHOW")
+            if not tray:                                             # zweiter Autostart darf das grosse Fenster nicht oeffnen
+                ctrl_send("MINI" if mini else "SHOW")
             return
         ctrl_send("QUIT")                                            # aeltere Version ablösen
         time.sleep(2.0)
