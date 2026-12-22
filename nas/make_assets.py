@@ -23,6 +23,8 @@ for name, html in pages.items():
     html = html.replace("<head>", "<head>" + SHIM, 1)
     with open(os.path.join(out, name), "w", encoding="utf-8") as f:
         f.write(html)
+with open(os.path.join(out, "shim.html"), "w", encoding="utf-8") as f:
+    f.write(SHIM)
 with open(os.path.join(out, "icon.png"), "wb") as f:
     f.write(core.ICON_PNG)
 print("Assets geschrieben:", sorted(os.listdir(out)))

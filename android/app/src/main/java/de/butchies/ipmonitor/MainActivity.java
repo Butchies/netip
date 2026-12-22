@@ -1,6 +1,12 @@
 package de.butchies.ipmonitor;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Intent;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.Build;
+import android.os.CancellationSignal;
+import android.widget.Toast;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -62,6 +68,10 @@ public class MainActivity extends Activity {
     private String baseUrl = "";
     private static final String APP_HOST = "app.local";
     private int netFail = 0;
+    private View lockView;
+    private long pausedAt = 0;
+    private boolean unlocked = false;
+    private static final int REQ_CRED = 77;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -81,14 +91,141 @@ public class MainActivity extends Activity {
         buildGear();
         buildLogin();
         buildSplash();
+        buildLock();
 
         if (prefs.getString("code", "").isEmpty()) {
             showLogin("");
             hideSplashLater(900);
+        } else if (prefs.getBoolean("bio", false)) {
+            lockNow();
+            hideSplashLater(600);
         } else {
+            unlocked = true;
             connect();
             hideSplashLater(1400);
         }
+    }
+
+    // ---- Fingerabdruck-Sperre ----
+    private void buildLock() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        l.setPadding(dp(30), dp(30), dp(30), dp(30));
+        l.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{BLUE, BLUE2}));
+        TextView ic = text("\uD83D\uDD12", 54, Color.WHITE, false);
+        ic.setGravity(Gravity.CENTER);
+        TextView t = text("IP Monitor ist gesperrt", 22, Color.WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(12), 0, dp(24));
+        Button b = button("Mit Fingerabdruck entsperren", false);
+        b.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { askBio(); }
+        });
+        l.addView(ic);
+        l.addView(t);
+        l.addView(b, new LinearLayout.LayoutParams(dp(280), dp(54)));
+        l.setVisibility(View.GONE);
+        lockView = l;
+        root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void lockNow() {
+        unlocked = false;
+        web.setVisibility(View.INVISIBLE);
+        lockView.setVisibility(View.VISIBLE);
+        askBio();
+    }
+
+    private void unlockOk() {
+        lockView.setVisibility(View.GONE);
+        if (!unlocked) {
+            unlocked = true;
+            if (web.getUrl() == null || baseUrl.isEmpty()) connect();
+            else web.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Fingerabdruck (oder Display-Sperre als Ersatz) abfragen. ok = bei Erfolg ausfuehren. */
+    private void askBio() {
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                BiometricPrompt.AuthenticationCallback cb = new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) { onBioResult(true); }
+                    @Override
+                    public void onAuthenticationError(int code, CharSequence msg) { onBioResult(false); }
+                };
+                BiometricPrompt.Builder b = new BiometricPrompt.Builder(this).setTitle("IP Monitor entsperren").setSubtitle("Fingerabdruck auflegen");
+                if (Build.VERSION.SDK_INT >= 30) {
+                    b.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
+                            | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+                } else {
+                    b.setNegativeButton("Abbrechen", getMainExecutor(), new android.content.DialogInterface.OnClickListener() {
+                        public void onClick(android.content.DialogInterface d, int w) { onBioResult(false); }
+                    });
+                }
+                b.build().authenticate(new CancellationSignal(), getMainExecutor(), cb);
+                return;
+            } catch (Exception e) {
+                Toast.makeText(this, "Fingerabdruck nicht verfügbar: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+        try {
+            KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            Intent i = km.createConfirmDeviceCredentialIntent("IP Monitor entsperren", "Display-Sperre eingeben");
+            if (i != null) {
+                startActivityForResult(i, REQ_CRED);
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        onBioResult(true);       // keine Sperre eingerichtet: nicht aussperren
+    }
+
+    private Runnable bioThen = null;
+
+    private void onBioResult(boolean ok) {
+        if (bioThen != null) {
+            Runnable r = bioThen;
+            bioThen = null;
+            if (ok) r.run();
+            return;
+        }
+        if (ok) unlockOk();
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_CRED) onBioResult(res == RESULT_OK);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        pausedAt = System.currentTimeMillis();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (prefs != null && prefs.getBoolean("bio", false) && unlocked && pausedAt > 0
+                && System.currentTimeMillis() - pausedAt > 30000 && login.getVisibility() != View.VISIBLE) {
+            lockNow();
+        }
+    }
+
+    /** Menue-Punkt: Fingerabdruck-Sperre an/aus (beim Einschalten erst einmal bestaetigen). */
+    private void toggleBio() {
+        final boolean on = !prefs.getBoolean("bio", false);
+        bioThen = new Runnable() {
+            public void run() {
+                prefs.edit().putBoolean("bio", on).apply();
+                Toast.makeText(MainActivity.this, on ? "Fingerabdruck-Sperre ist AN" : "Fingerabdruck-Sperre ist AUS", Toast.LENGTH_LONG).show();
+            }
+        };
+        askBio();
     }
 
     private int dp(int v) {
@@ -148,6 +285,14 @@ public class MainActivity extends Activity {
                     public void run() { showLogin(""); }
                 });
             }
+            @JavascriptInterface
+            public void bio() {
+                runOnUiThread(new Runnable() {
+                    public void run() { toggleBio(); }
+                });
+            }
+            @JavascriptInterface
+            public boolean bioOn() { return prefs.getBoolean("bio", false); }
             @JavascriptInterface
             public void req(final int id, final String method, final String path, final String body) {
                 new Thread(new Runnable() {
@@ -414,6 +559,10 @@ public class MainActivity extends Activity {
             }
             String f = p.equals("/") ? "index.html" : p.equals("/m") ? "m.html" : p.equals("/wohnung") ? "wohnung.html" : p.equals("/icon.png") ? "icon.png" : null;
             if (f == null) return text(404, "Not Found", "text/plain", new byte[0]);
+            if (f.endsWith(".html")) {
+                byte[] page = freshPage(f, p);
+                if (page != null) return new WebResourceResponse("text/html", "utf-8", new ByteArrayInputStream(page));
+            }
             InputStream in = getAssets().open(f);
             WebResourceResponse resp = new WebResourceResponse(f.endsWith(".png") ? "image/png" : "text/html", "utf-8", in);
             return resp;
@@ -421,6 +570,57 @@ public class MainActivity extends Activity {
             noConnection();
             return text(503, "Unavailable", "application/json", "{\"fehler\":\"Server nicht erreichbar\"}".getBytes());
         }
+    }
+
+    /** Die Seiten kommen immer in der neuesten Fassung vom Server (damit die App nach Server-Updates nicht veraltet);
+     *  ohne Verbindung die zuletzt geladene Fassung, sonst die in der App eingebaute. */
+    private byte[] freshPage(String f, String path) {
+        String marker = f.equals("index.html") ? "id=\"setbtn\"" : f.equals("m.html") ? "id=\"mbtn\"" : "id=\"sv\"";
+        java.io.File cache = new java.io.File(getFilesDir(), "page_" + f);
+        try {
+            if (!baseUrl.isEmpty()) {
+                HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + (path.equals("/") ? "" : path.substring(1))).openConnection();
+                c.setConnectTimeout(2500);
+                c.setReadTimeout(6000);
+                c.setRequestProperty("Cookie", cookieHeader());
+                if (c.getResponseCode() == 200) {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    InputStream in = c.getInputStream();
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    String html = bo.toString("UTF-8");
+                    if (html.contains(marker) && html.contains("<head>")) {
+                        InputStream si = getAssets().open("shim.html");
+                        ByteArrayOutputStream sb = new ByteArrayOutputStream();
+                        while ((n = si.read(buf)) > 0) sb.write(buf, 0, n);
+                        html = html.replace("<head>", "<head>" + sb.toString("UTF-8"));
+                        byte[] out = html.getBytes("UTF-8");
+                        try {
+                            java.io.FileOutputStream fo = new java.io.FileOutputStream(cache);
+                            fo.write(out);
+                            fo.close();
+                        } catch (Exception ignored) {
+                        }
+                        return out;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (cache.exists()) {
+                java.io.FileInputStream fi = new java.io.FileInputStream(cache);
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = fi.read(buf)) > 0) bo.write(buf, 0, n);
+                fi.close();
+                return bo.toByteArray();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /** fetch('/api/...') der eingebauten Seiten: Anfrage (auch POST) an den Server, Antwort an die Seite zurueck. */
