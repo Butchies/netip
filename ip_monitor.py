@@ -401,7 +401,18 @@ class DashboardPage(Page):
             s.pack(fill="x")
             self.tr[k] = (v, sp, s)
         self.tnote = label(tc, "", 11, color=C["mu"], anchor="w")
-        self.tnote.pack(fill="x", padx=20, pady=(2, 14))
+        self.tnote.pack(fill="x", padx=20, pady=(2, 6))
+        sp_ = ctk.CTkFrame(tc, fg_color="transparent")
+        sp_.pack(fill="x", padx=20, pady=(0, 14))
+        label(sp_, "Geschwindigkeit ins Internet (Messung durch den Server)", 12, "bold", C["mu"], anchor="w").pack(fill="x")
+        self.spd_dl, self.spd_ul = SigBar(sp_, width=200, height=10), SigBar(sp_, width=200, height=10)
+        self.spd_t = label(sp_, "Noch nicht gemessen", 13, "bold", anchor="w")
+        self.spd_t.pack(fill="x", pady=(4, 2))
+        self.spd_dl.pack(anchor="w", pady=(2, 2))
+        self.spd_ul.pack(anchor="w", pady=(0, 4))
+        self.spd_b = button(sp_, "Geschwindigkeit messen", self.spd_start, "soft", height=32)
+        self.spd_b.pack(fill="x")
+        self._spd_run = False
         lc = card(row)
         lc.grid(row=0, column=1, sticky="nsew", padx=4)
         label(lc, "Zuletzt online / offline", 16, "bold", anchor="w").pack(fill="x", padx=20, pady=(16, 6))
@@ -414,6 +425,54 @@ class DashboardPage(Page):
         self.devbox = ctk.CTkFrame(dc, fg_color="transparent")
         self.devbox.pack(fill="x", padx=14, pady=(0, 14))
         self.devlist = RowList(self.devbox, lambda p, d: DevRow(p, d, self.app), "Noch keine Geräte. Unter „Geräte“ eintragen oder das Netz scannen und auswählen.")
+
+    def spd_start(self):
+        if self._spd_run:
+            return
+        self._spd_run = True
+        self._spd_res = []
+        self.spd_b.configure(text="Messung läuft …", state="disabled")
+
+        def work():
+            try:
+                self.app.api.req("/api/speedtest", {}, timeout=8)
+                for _ in range(60):
+                    time.sleep(1.2)
+                    r = self.app.api.req("/api/speedtest", timeout=8)
+                    self._spd_res.append(r)
+                    if r.get("state") != "laeuft":
+                        break
+            except Exception as e:
+                self._spd_res.append({"state": "fehler", "fehler": str(e)})
+            self._spd_res.append(None)                    # Ende
+        threading.Thread(target=work, daemon=True).start()
+        self.after(600, self.spd_poll)
+
+    def spd_poll(self):
+        done = False
+        while self._spd_res:
+            r = self._spd_res.pop(0)
+            if r is None:
+                done = True
+            else:
+                self.spd_show(r)
+        if done:
+            self._spd_run = False
+            self.spd_b.configure(text="Geschwindigkeit messen", state="normal")
+        else:
+            self.after(600, self.spd_poll)
+
+    def spd_show(self, r):
+        m = lambda v: "–" if v is None else (f"{v:.0f}" if v >= 100 else f"{v:.1f}".replace(".", ",")) + " Mbit/s"
+        import math
+        fr = lambda v: None if v is None else min(1, math.log10(1 + v) / math.log10(1001))
+        self.spd_dl.setfrac(fr(r.get("down")))
+        self.spd_ul.setfrac(fr(r.get("up")))
+        if r.get("state") == "fehler":
+            self.spd_t.configure(text="Messung fehlgeschlagen: " + str(r.get("fehler", ""))[:70])
+        else:
+            ph = " – " + r["phase"] if r.get("state") == "laeuft" and r.get("phase") else ""
+            self.spd_t.configure(text=f"↓ {m(r.get('down'))}   ↑ {m(r.get('up'))}   Ping {r['ping'] if r.get('ping') is not None else '–'} ms{ph}")
 
     def refresh(self):
         D = self.app.D
@@ -1252,10 +1311,16 @@ class SigBar(tk.Canvas):
         self.w, self.h = width, height
         self.set(None)
 
+    def setfrac(self, frac):
+        """Anteil 0..1 direkt (fuer Geschwindigkeit), gleiche Farbleiste."""
+        self._draw(0 if frac is None else round(max(0, min(1, frac)) * self.N), False)
+
     def set(self, rssi, gone=False):
-        self.delete("all")
         pr = funk.staerke_prozent(rssi) if rssi is not None else 0
-        full = round(pr / 100 * self.N) if rssi is not None else 0
+        self._draw(round(pr / 100 * self.N) if rssi is not None else 0, gone)
+
+    def _draw(self, full, gone):
+        self.delete("all")
         gap = 3
         sw = (self.w - gap * (self.N - 1)) / self.N
         for i in range(self.N):

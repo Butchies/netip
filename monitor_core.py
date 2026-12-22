@@ -817,6 +817,69 @@ def traffic_loop():
         STOP.wait(3)
 
 
+# ---------------------------------------------------------------- Geschwindigkeitstest (Internet: Download / Upload / Ping)
+SPEED = {"state": "leer", "down": None, "up": None, "ping": None, "zeit": None, "fehler": ""}
+SPEED_BASE = os.environ.get("IPM_SPEED_BASE", "https://speed.cloudflare.com")
+
+
+def _speed_conn():
+    import http.client
+    u = urlparse(SPEED_BASE)
+    if u.scheme == "http":
+        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=15)
+    return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=15, context=ssl_ctx())
+
+
+def speedtest_run():
+    global SPEED
+    SPEED.update(state="laeuft", down=None, up=None, ping=None, fehler="", phase="Ping")
+    try:
+        c = _speed_conn()
+        ms = []
+        for i in range(5):
+            t = time.time()
+            c.request("GET", "/__down?bytes=0")
+            c.getresponse().read()
+            if i:                                        # die erste Anfrage baut nur die Verbindung auf
+                ms.append((time.time() - t) * 1000)
+        SPEED["ping"] = round(min(ms))
+        SPEED["phase"] = "Download"
+        got, t0 = 0, time.time()
+        while time.time() - t0 < 8 and got < 100e6:
+            c.request("GET", "/__down?bytes=25000000")
+            r = c.getresponse()
+            while True:
+                b = r.read(65536)
+                if not b:
+                    break
+                got += len(b)
+                SPEED["down"] = round(got * 8 / 1e6 / max(0.2, time.time() - t0), 1)
+                if time.time() - t0 > 8:
+                    break
+            if time.time() - t0 > 8:
+                c.close()
+                c = _speed_conn()
+        SPEED["down"] = round(got * 8 / 1e6 / max(0.2, time.time() - t0), 1)
+        SPEED["phase"] = "Upload"
+        blob = b"0" * 2000000
+        sent, t0 = 0, time.time()
+        while time.time() - t0 < 6 and sent < 40e6:
+            c.request("POST", "/__up", body=blob, headers={"Content-Type": "application/octet-stream"})
+            c.getresponse().read()
+            sent += len(blob)
+            SPEED["up"] = round(sent * 8 / 1e6 / max(0.2, time.time() - t0), 1)
+        SPEED.update(state="fertig", phase="", zeit=time.time())
+    except Exception as e:
+        SPEED.update(state="fehler", phase="", fehler=str(e)[:160])
+
+
+def speedtest_start():
+    if SPEED["state"] != "laeuft":
+        SPEED["state"] = "laeuft"
+        threading.Thread(target=speedtest_run, daemon=True).start()
+
+
+
 HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/icon.png"><meta name="theme-color" content="#2f6bff">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>IP Monitor</title>
 <style>
@@ -918,6 +981,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 
 <section class="card" id="trf"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h2>Datenverkehr</h2><span class="mu" style="font-size:13px" id="trfinfo"></span></div>
 <div class="row" style="align-items:stretch;gap:18px" id="trfbody"></div></section>
+<section class="card" id="spd"><h2 style="margin:0 0 10px">Geschwindigkeit</h2><div id="spdbox"></div></section>
 
 <section class="card" id="rangecard"><div class="row" style="justify-content:space-between;margin-bottom:10px"><div><h2>IP-Bereich <span id="rtitle" class="mono" style="font-weight:500">192.168.178.1 – .254</span></h2><div class="mu" style="font-size:13px" id="rinfo2">Noch nicht gescannt.</div></div>
 <div class="row" style="gap:8px"><label for="rpre" class="mu" style="font-size:14px">Netz</label><input id="rpre" class="in mono" style="width:150px;padding:8px 12px;font-size:14px" placeholder="192.168.178" aria-label="Netz-Präfix"><button class="btn2" id="rscan" data-act="rscan">Bereich scannen</button></div></div>
@@ -1148,6 +1212,18 @@ async function info(ip){$('#extra').innerHTML='<div class="card">Lese '+esc(ip)+
 
 function ivRow(k,v){return v?`<tr><td>${k}</td><td>${v}</td></tr>`:''}
 function sigBar(r,gone,w){if(r==null)return '';const N=12,pr=Math.max(0,Math.min(100,Math.floor((r+100)*100/60))),full=Math.round(pr/100*N),mix=(a,b,k)=>a.map((v,i)=>Math.round(v+(b[i]-v)*k)),A=[229,72,77],B=[245,184,0],C=[22,163,74];let h='<div style="display:flex;gap:3px;'+(w?'max-width:'+w+'px;':'')+'margin:6px 0 2px">';for(let i=0;i<N;i++){const t=i/(N-1),c=t<.5?mix(A,B,t*2):mix(B,C,(t-.5)*2);let col=i<full?'rgb('+c.join(',')+')':'#E3EAF6';if(i<full&&gone)col='rgba('+c.join(',')+',.45)';h+='<span style="flex:1;height:16px;border-radius:4px;background:'+col+'"></span>'}return h+'</div><div style="font-size:11px;color:#6B7A99;margin-bottom:4px">rot = weit weg vom Router/PC · gelb = mittel · grün = nah</div>'}
+let SPD_EL=null,SPD_TM=null;
+function spdBar(v,col){const N=12,f=v==null?0:Math.round(Math.min(1,Math.log10(1+v)/Math.log10(1001))*N),mix=(a,b,k)=>a.map((x,i)=>Math.round(x+(b[i]-x)*k)),A=[229,72,77],B=[245,184,0],C=[22,163,74];let h='<div style="display:flex;gap:3px;margin:6px 0">';for(let i=0;i<N;i++){const t=i/(N-1),c=t<.5?mix(A,B,t*2):mix(B,C,(t-.5)*2);h+='<span style="flex:1;height:14px;border-radius:4px;background:'+(i<f?'rgb('+c.join(',')+')':'#E3EAF6')+'"></span>'}return h+'</div>'}
+async function spdRender(){const el=SPD_EL;if(!el||!document.body.contains(el)){clearInterval(SPD_TM);SPD_TM=null;return}
+ let S={},T={};try{S=await (await fetch('/api/speedtest')).json();T=await (await fetch('/api/traffic')).json()}catch(e){}
+ const m=v=>v==null?'–':(v>=100?v.toFixed(0):v.toFixed(1)).replace('.',',')+' Mbit/s',R=(T.router&&T.router.ok&&T.router.rx&&T.router.rx.length)?T.router:(T.pc||{rx:[],tx:[]}),n=(R.rx||[]).length,run=S.state==='laeuft';
+ const live=n?'<div class="mu" style="font-size:13px;margin-bottom:4px">Gerade jetzt ('+(R===T.pc?'dieser PC':'Internet am Router')+')</div><div style="display:flex;gap:18px;font-weight:700"><span style="color:#2f6bff">▼ '+m(R.rx[n-1]*8/1e6)+'</span><span style="color:#0d9488">▲ '+m(R.tx[n-1]*8/1e6)+'</span></div>':'';
+ el.innerHTML=live+'<div style="height:10px"></div><div class="mu" style="font-size:13px">Messung zum Internet'+(run?' · läuft: '+esc(S.phase||''):S.zeit?' · zuletzt '+new Date(S.zeit*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'')+'</div>'
+ +'<div style="display:flex;gap:16px;flex-wrap:wrap"><div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▼ Download</div><div style="font-size:26px;font-weight:800;color:#2f6bff">'+m(S.down)+'</div>'+spdBar(S.down)+'</div><div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▲ Upload</div><div style="font-size:26px;font-weight:800;color:#0d9488">'+m(S.up)+'</div>'+spdBar(S.up)+'</div></div>'
+ +'<div class="mu" style="font-size:14px">Ping: <b>'+(S.ping!=null?S.ping+' ms':'–')+'</b></div>'+(S.state==='fehler'?'<div style="color:#e5384a;margin:6px 0">Messung fehlgeschlagen: '+esc(S.fehler||'')+'</div>':'')
+ +'<button class="btn2" '+(run?'disabled':'')+' onclick="spdStart()" style="margin-top:10px;min-height:44px;width:100%">'+(run?'Messung läuft …':'Geschwindigkeit messen')+'</button><div class="mu" style="font-size:12px;margin-top:6px">Misst die Leitung des Servers (NAS) ins Internet, dauert ca. 20 Sek.</div>'}
+async function spdStart(){try{await fetch('/api/speedtest',{method:'POST',body:'{}'})}catch(e){}spdRender()}
+function spdMount(el){SPD_EL=el;spdRender();clearInterval(SPD_TM);SPD_TM=setInterval(spdRender,2000)}
 function ivSec(t,rows){const h=rows.join('');return h?`<h3>${t}</h3><table class="ivt">${h}</table>`:''}
 function ivBase(d){const st=d.stat||{},now=Date.now()/1000,up=d.status==='EIN',dn=d.status==='AUS';
  const box=(k,v)=>`<div><span class="mu" style="font-size:12px">${k}</span><b>${v}</b></div>`;
@@ -1205,7 +1281,7 @@ document.addEventListener('change',e=>{const b=e.target.closest('[data-act=fkats
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act,ip=b.dataset.ip;
  if(a==='view')setView(b.dataset.v);else if(a==='add')doAdd();else if(a==='example'){TEXT='192.168.178.60-63, 10.0.0.5';$('#ips').value=TEXT;$('#cmd').value=TEXT;refreshEntry()}
  else if(a==='scan')sweep();else if(a==='iv'){await post('/api/interval',{sec:+b.dataset.v});load()}
- else if(a==='del'){await post('/api/remove',{ip});load()}else if(a==='info')openInfo(ip);else if(a==='finfo')openFunk(b.dataset.k);else if(a==='ivclose'){IVK=null;$('#iv').style.display='none'};else if(a==='ivbg'){if(e.target.id==='iv')$('#iv').style.display='none'}else if(a==='ivchart'){$('#iv').style.display='none';CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}else if(a==='ivlog'){$('#iv').style.display='none';openLog(ip)}else if(a==='closex')$('#extra').innerHTML='';
+ else if(a==='del'){await post('/api/remove',{ip});load()}else if(a==='info')openInfo(ip);else if(a==='finfo')openFunk(b.dataset.k);else if(a==='ivclose'){IVK=null;$('#iv').style.display='none'}else if(a==='ivbg'){if(e.target.id==='iv')$('#iv').style.display='none'}else if(a==='ivchart'){$('#iv').style.display='none';CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}else if(a==='ivlog'){$('#iv').style.display='none';openLog(ip)}else if(a==='closex')$('#extra').innerHTML='';
  else if(a==='ren'){const v=prompt('Name für '+ip,b.dataset.n);if(v!==null){await post('/api/rename',{ip,name:v});load()}}
  else if(a==='clear'){if(confirm('Protokoll wirklich leeren?')){await post('/api/clearlog');load()}}
  else if(a==='addfound'){await post('/api/add',{ip:(window._f||[]).map(g=>g.ip).join(' '),name:''});$('#extra').innerHTML='';load()}
@@ -1263,7 +1339,7 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
 (function(){const q=new URLSearchParams(location.search);if(q.get('app')){const a=$('#appback');a.hidden=false;a.style.display='flex'}
  window.addEventListener('load',function(){setTimeout(function(){try{if(q.get('info'))openInfo(q.get('info'));else if(q.get('log'))openLog('');else if(q.get('open')==='set')$('#setbtn').click();
   if(location.hash){const h=document.querySelector(location.hash);if(h){h.scrollIntoView();if(h.focus&&h.tagName==='TEXTAREA')h.focus()}}}catch(e){}},900)})})();
-load();setInterval(load,3000);loadTraffic();setInterval(loadTraffic,3000);loadChart();setInterval(loadChart,15000);
+spdMount($('#spdbox'));load();setInterval(load,3000);loadTraffic();setInterval(loadTraffic,3000);loadChart();setInterval(loadChart,15000);
 </script></body></html>
 """
 
@@ -1512,11 +1588,25 @@ const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
  {id:'verlauf',t:'Verlauf und Protokoll',i:IC.clock,k:[['Zuletzt online / offline',A+'#lastcard'],['Protokoll',A+'&log=1'],['Diagramme',A+'#chartcard']]},
  {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard'],['Wohnung (Grundriss)','/wohnung']]},
  {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
+ {id:'speed',t:'Geschwindigkeit (Up/Download)',i:IC.bars,go:'js:spd'},
  {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set'],['Meldungen (Push)',A+'&open=set'],['NAS: Zuhause / Unterwegs','js:app'],['Server aktualisieren','js:upd']]}];
 function menu(){$('#menu').innerHTML=G.map(g=>{const o=OPEN===g.id,has=!!g.k;
  return `<button class="g ${o?'o':''}" data-g="${g.id}" ${has?`aria-expanded="${o}"`:''}><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${g.i}"/></svg></span><span class="t">${g.t}</span>${has?'<svg class="ch" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>':''}</button>`+(o&&has?g.k.map(k=>`<button class="k" data-go="${esc(k[1])}">${esc(k[0])}</button>`).join(''):'')}).join('')}
+let SPD_EL=null,SPD_TM=null;
+function spdBar(v,col){const N=12,f=v==null?0:Math.round(Math.min(1,Math.log10(1+v)/Math.log10(1001))*N),mix=(a,b,k)=>a.map((x,i)=>Math.round(x+(b[i]-x)*k)),A=[229,72,77],B=[245,184,0],C=[22,163,74];let h='<div style="display:flex;gap:3px;margin:6px 0">';for(let i=0;i<N;i++){const t=i/(N-1),c=t<.5?mix(A,B,t*2):mix(B,C,(t-.5)*2);h+='<span style="flex:1;height:14px;border-radius:4px;background:'+(i<f?'rgb('+c.join(',')+')':'#E3EAF6')+'"></span>'}return h+'</div>'}
+async function spdRender(){const el=SPD_EL;if(!el||!document.body.contains(el)){clearInterval(SPD_TM);SPD_TM=null;return}
+ let S={},T={};try{S=await (await fetch('/api/speedtest')).json();T=await (await fetch('/api/traffic')).json()}catch(e){}
+ const m=v=>v==null?'–':(v>=100?v.toFixed(0):v.toFixed(1)).replace('.',',')+' Mbit/s',R=(T.router&&T.router.ok&&T.router.rx&&T.router.rx.length)?T.router:(T.pc||{rx:[],tx:[]}),n=(R.rx||[]).length,run=S.state==='laeuft';
+ const live=n?'<div class="mu" style="font-size:13px;margin-bottom:4px">Gerade jetzt ('+(R===T.pc?'dieser PC':'Internet am Router')+')</div><div style="display:flex;gap:18px;font-weight:700"><span style="color:#2f6bff">▼ '+m(R.rx[n-1]*8/1e6)+'</span><span style="color:#0d9488">▲ '+m(R.tx[n-1]*8/1e6)+'</span></div>':'';
+ el.innerHTML=live+'<div style="height:10px"></div><div class="mu" style="font-size:13px">Messung zum Internet'+(run?' · läuft: '+esc(S.phase||''):S.zeit?' · zuletzt '+new Date(S.zeit*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'')+'</div>'
+ +'<div style="display:flex;gap:16px;flex-wrap:wrap"><div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▼ Download</div><div style="font-size:26px;font-weight:800;color:#2f6bff">'+m(S.down)+'</div>'+spdBar(S.down)+'</div><div style="flex:1;min-width:130px"><div class="mu" style="font-size:13px">▲ Upload</div><div style="font-size:26px;font-weight:800;color:#0d9488">'+m(S.up)+'</div>'+spdBar(S.up)+'</div></div>'
+ +'<div class="mu" style="font-size:14px">Ping: <b>'+(S.ping!=null?S.ping+' ms':'–')+'</b></div>'+(S.state==='fehler'?'<div style="color:#e5384a;margin:6px 0">Messung fehlgeschlagen: '+esc(S.fehler||'')+'</div>':'')
+ +'<button class="btn2" '+(run?'disabled':'')+' onclick="spdStart()" style="margin-top:10px;min-height:44px;width:100%">'+(run?'Messung läuft …':'Geschwindigkeit messen')+'</button><div class="mu" style="font-size:12px;margin-top:6px">Misst die Leitung des Servers (NAS) ins Internet, dauert ca. 20 Sek.</div>'}
+async function spdStart(){try{await fetch('/api/speedtest',{method:'POST',body:'{}'})}catch(e){}spdRender()}
+function spdMount(el){SPD_EL=el;spdRender();clearInterval(SPD_TM);SPD_TM=setInterval(spdRender,2000)}
+function spdOpen(){let o=document.getElementById('spdov');if(!o){o=document.createElement('div');o.id='spdov';o.style.cssText='position:fixed;inset:0;z-index:50;background:#fff;overflow:auto;padding:16px';o.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h2 style="margin:0">Geschwindigkeit</h2><button class="b" id="spdx" style="width:auto;padding:8px 16px">Schließen</button></div><div id="spdbox"></div>';document.body.appendChild(o);document.getElementById('spdx').onclick=()=>{o.remove()}}spdMount(document.getElementById('spdbox'))}
 async function upd(){if(!confirm('Server jetzt auf die neueste Version aktualisieren? Er startet dabei kurz neu (ca. 20 Sek.).'))return;try{const r=await fetch('/api/selfupdate',{method:'POST',body:'{}'}),j=await r.json();if(!r.ok)return alert(j.fehler||'Fehlgeschlagen');alert('Aktualisiert ('+j.dateien+' Dateien). Der Server startet neu – in etwa 20 Sekunden die Seite neu laden.')}catch(e){alert('Fehler: '+e)}}
-function go(u){if(u==='js:upd')return upd();if(u==='js:app'){if(window.IPMApp&&IPMApp.settings)IPMApp.settings();else alert('Die Adresse (Zuhause / Unterwegs) stellst du in der Handy-App ein.');return}
+function go(u){if(u==='js:spd'){$('#app').classList.remove('open');return spdOpen()}if(u==='js:upd')return upd();if(u==='js:app'){if(window.IPMApp&&IPMApp.settings)IPMApp.settings();else alert('Die Adresse (Zuhause / Unterwegs) stellst du in der Handy-App ein.');return}
  if(u==='/m'){$('#app').classList.remove('open');return}location.href=u}
 $('#menu').onclick=e=>{const g=e.target.closest('[data-g]'),k=e.target.closest('[data-go]');
  if(k)return go(k.dataset.go);if(!g)return;const x=G.find(y=>y.id===g.dataset.g);if(x.go)return go(x.go);OPEN=OPEN===x.id?'':x.id;menu()};
@@ -1636,6 +1726,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(chart_data(q.get("range", ["m"])[0], q.get("dev", ["all"])[0])))
             if u.path == "/api/log":
                 return self.send(200, json.dumps({"log": log[::-1]}))
+            if u.path == "/api/speedtest":
+                return self.send(200, json.dumps(SPEED))
             if u.path == "/api/traffic":
                 return self.send(200, json.dumps(TRAFFIC))
             if u.path == "/api/export.json":
@@ -1694,6 +1786,9 @@ class H(BaseHTTPRequestHandler):
                         json.dump({"rooms": b["rooms"][:60], "doors": (b.get("doors") or [])[:80], "marks": (b.get("marks") or [])[:120]}, f, ensure_ascii=False)
                 else:
                     return self.send(400, json.dumps({"fehler": "ungueltig"}))
+            elif u.path == "/api/speedtest":
+                speedtest_start()
+                return self.send(200, json.dumps(SPEED))
             elif u.path == "/api/selfupdate":                # Server-Dateien aus dem neuesten Release holen und neu starten
                 if getattr(sys, "frozen", False):
                     return self.send(400, json.dumps({"fehler": "Nur auf dem NAS-Server moeglich"}))
