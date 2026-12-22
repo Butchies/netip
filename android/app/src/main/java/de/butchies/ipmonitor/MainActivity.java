@@ -557,7 +557,7 @@ public class MainActivity extends Activity {
                 if (cd != null) h.put("Content-Disposition", cd);
                 return new WebResourceResponse(ct.split(";")[0], "utf-8", st, st < 400 ? "OK" : "Error", h, in == null ? new ByteArrayInputStream(new byte[0]) : in);
             }
-            String f = p.equals("/") ? "index.html" : p.equals("/m") ? "m.html" : p.equals("/wohnung") ? "wohnung.html" : p.equals("/icon.png") ? "icon.png" : null;
+            String f = p.equals("/") ? "index.html" : p.equals("/m") ? "m.html" : p.equals("/wohnung") ? "wohnung.html" : p.equals("/wecken") ? "wecken.html" : p.equals("/icon.png") ? "icon.png" : null;
             if (f == null) return text(404, "Not Found", "text/plain", new byte[0]);
             if (f.endsWith(".html")) {
                 byte[] page = freshPage(f, p);

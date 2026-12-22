@@ -16,7 +16,7 @@ window.__ipmDone=function(id,st,ct,b64){var p=P[id];if(!p)return;delete P[id];tr
 window.fetch=function(u,o){o=o||{};var url=typeof u==='string'?u:(u&&u.url)||'';var path=url.indexOf(location.origin)===0?url.slice(location.origin.length):url;
 if(path.indexOf('/api/')===0){return new Promise(function(res,rej){var id=++n;P[id]=[res,rej];IPMApp.req(id,(o.method||'GET').toUpperCase(),path,typeof o.body==='string'?o.body:'')})}
 return of.apply(this,arguments)}})();</script>"""
-pages = {"index.html": core.HTML, "m.html": core.MOBILE_HTML,
+pages = {"index.html": core.HTML, "m.html": core.MOBILE_HTML, "wecken.html": core.WECKEN_HTML,
          "wohnung.html": core.WOHNUNG_HTML.replace("__VORLAGEN__", json.dumps(core.WOHN_VORLAGEN, ensure_ascii=False))}
 for name, html in pages.items():
     assert "<head>" in html, name

@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """IP Monitor - Fenster-Programm (ohne Browser). Ueberwacht Geraete per IP, lokal auf diesem PC oder
 von einem NAS-Server aus (Einstellungen -> Verbindung)."""
+import tempfile
+import base64
 import json
 import math
 import os
@@ -3558,9 +3560,141 @@ def tray_image(color, dot=None):
     return im
 
 
+# ---------------------------------------------------------------- Seite: PC aufwecken
+def pc_wlan_check(aktivieren=False):
+    """Netzwerkadapter dieses PCs prüfen (mit Admin-Rückfrage), optional Magic Packet einschalten."""
+    fd, out = tempfile.mkstemp(suffix=".json")
+    os.close(fd)
+    ziel = out.replace("'", "''")
+    enable = ("Get-NetAdapter -Physical | ForEach-Object { Enable-NetAdapterPowerManagement -Name $_.Name -WakeOnMagicPacket "
+              "-ErrorAction SilentlyContinue }\n") if aktivieren else ""
+    script = enable + ("$r = @(Get-NetAdapter -Physical | ForEach-Object { $p = Get-NetAdapterPowerManagement -Name $_.Name "
+                       "-ErrorAction SilentlyContinue; [pscustomobject]@{ name = $_.Name; geraet = $_.InterfaceDescription; "
+                       "mac = $_.MacAddress; magic = [string]$p.WakeOnMagicPacket } })\n"
+                       f"ConvertTo-Json -InputObject $r | Set-Content -LiteralPath '{ziel}' -Encoding UTF8\n")
+    enc = base64.b64encode(script.encode("utf-16-le")).decode()
+    cmd = ("Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "
+           f"'-NoProfile','-EncodedCommand','{enc}'")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", cmd], timeout=120,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with open(out, encoding="utf-8-sig") as f:
+            text = f.read().strip()
+    finally:
+        os.remove(out)
+    if not text:
+        raise RuntimeError("Prüfung abgebrochen (Administrator-Rückfrage mit Ja bestätigen)")
+    r = json.loads(text)
+    return r if isinstance(r, list) else [r]
+
+
+class WakePage(Page):
+    title, subtitle = "PC aufwecken", "Computer im Heimnetz aus dem Standby wecken"
+
+    def build(self):
+        s = self.section("Meine PCs")
+        self.liste = ctk.CTkFrame(s.inner, fg_color="transparent")
+        self.liste.pack(fill="x")
+        add = self.section("PC hinzufügen", "MAC-Adresse des Adapters eintragen. Die IP-Adresse ist für die Anzeige EIN/AUS.")
+        row = ctk.CTkFrame(add.inner, fg_color="transparent")
+        row.pack(fill="x")
+        self.fname, self.fmac, self.fip = entry(row, "Name", 160), entry(row, "MAC-Adresse", 200), entry(row, "IP-Adresse", 150)
+        for e in (self.fname, self.fmac, self.fip):
+            e.pack(side="left", padx=(0, 8))
+        button(row, "Speichern", self.add, "primary", width=110).pack(side="left")
+        chk = self.section("Kann dieser PC geweckt werden?", "Prüft die Netzwerkadapter dieses Windows-PCs. Windows fragt nach Administratorrechten.")
+        row2 = ctk.CTkFrame(chk.inner, fg_color="transparent")
+        row2.pack(fill="x")
+        button(row2, "Prüfen", lambda: self.check(False), "primary", width=110).pack(side="left", padx=(0, 8))
+        button(row2, "Aufwecken einschalten", lambda: self.check(True), "soft", width=200).pack(side="left")
+        self.result = ctk.CTkFrame(chk.inner, fg_color="transparent")
+        self.result.pack(fill="x", pady=(10, 0))
+        self.sig, self.loading, self.last = None, False, 0.0
+        self.load()
+
+    def refresh(self):
+        if time.time() - self.last > 8:
+            self.load()
+
+    def load(self):
+        if self.loading:
+            return
+        self.loading, self.last = True, time.time()
+        self.app.bg(lambda: self.app.api.req("/api/wol", timeout=15), self.fill)
+
+    def fill(self, r):
+        self.loading = False
+        fehler = isinstance(r, Exception)
+        pcs = [] if fehler else r.get("pcs", [])
+        sig = (fehler, str(pcs))
+        if sig == self.sig:
+            return
+        self.sig = sig
+        for w in self.liste.winfo_children():
+            w.destroy()
+        if not pcs:
+            label(self.liste, "Server nicht erreichbar oder noch nicht aktualisiert." if fehler else "Noch kein PC eingetragen.",
+                  12, color=C["mu"], anchor="w").pack(fill="x")
+        for p in pcs:
+            row = ctk.CTkFrame(self.liste, fg_color="transparent")
+            row.pack(fill="x", pady=3)
+            st = f"   ·   {p['status']}" if p.get("status") else ""
+            label(row, f"{p['name']}{st}\n{p['mac']}  {p.get('ip', '')}", 13, anchor="w", justify="left").pack(side="left")
+            button(row, "Löschen", lambda p=p: self.remove(p), "danger", width=90, height=32).pack(side="right")
+            button(row, "Aufwecken", lambda p=p: self.act({"aktion": "wake", "mac": p["mac"]}, "Aufweckpaket gesendet"),
+                   "primary", width=110, height=32).pack(side="right", padx=8)
+
+    def act(self, body, ok, after=None):
+        def done():
+            self.sig, self.last = None, 0.0
+            self.load()
+            if after:
+                after()
+        self.app.post("/api/wol", body, ok=ok, after=done)
+
+    def add(self):
+        def clear():
+            for e in (self.fname, self.fmac, self.fip):
+                e.delete(0, "end")
+        self.act({"aktion": "add", "name": self.fname.get(), "mac": self.fmac.get(), "ip": self.fip.get()}, "PC gespeichert", clear)
+
+    def remove(self, p):
+        if messagebox.askyesno("Löschen", f"{p['name']} aus der Liste entfernen?"):
+            self.act({"aktion": "del", "mac": p["mac"]}, "PC entfernt")
+
+    def check(self, aktivieren):
+        if os.name != "nt":
+            self.app.toast("Nur unter Windows möglich", True)
+            return
+        self.app.toast("Prüfung läuft …")
+        self.app.bg(lambda: pc_wlan_check(aktivieren), self.show_check)
+
+    def show_check(self, r):
+        if isinstance(r, Exception):
+            self.app.toast(str(r), True)
+            return
+        for w in self.result.winfo_children():
+            w.destroy()
+        texte = {"Enabled": ("Aufwecken ist eingeschaltet", C["ok"]), "Disabled": ("Möglich, aber ausgeschaltet", "#8A5A00"),
+                 "Unsupported": ("Nicht unterstützt", C["bad"])}
+        for a in r:
+            text, farbe = texte.get(a.get("magic"), ("Unklar", C["mu"]))
+            row = ctk.CTkFrame(self.result, fg_color="transparent")
+            row.pack(fill="x", pady=3)
+            label(row, f"{a.get('name')}  ({a.get('geraet')})\n{a.get('mac')}", 12, anchor="w", justify="left").pack(side="left")
+            label(row, text, 13, "bold", farbe, anchor="e").pack(side="right")
+            button(row, "Übernehmen", lambda a=a: self.take(a), "ghost", width=110, height=30).pack(side="right", padx=10)
+
+    def take(self, a):
+        for e, v in ((self.fname, socket.gethostname()), (self.fmac, a.get("mac", "")), (self.fip, core.my_ip() or "")):
+            e.delete(0, "end")
+            e.insert(0, v)
+        self.app.toast("Oben eingetragen, IP prüfen und speichern")
+
+
 NAV = [("home", "⌂", "Geräte", HomePage), ("dash", "▦", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage), ("funk", "✺", "Funk-Umgebung", FunkPage), ("wohn", "⌂", "Wohnung", WohnungPage),
        ("hist", "◷", "Verlauf", HistoryPage), ("log", "≡", "Protokoll", LogPage), ("sound", "♪", "Töne & Priorität", SoundPage),
-       ("set", "⚙", "Einstellungen", SettingsPage)]
+       ("set", "⚙", "Einstellungen", SettingsPage), ("wake", "⏻", "PC aufwecken", WakePage)]
 
 
 class App(ctk.CTk):
@@ -3674,7 +3808,7 @@ class App(ctk.CTk):
 
     # ---- Menue von rechts mit aufklappbaren Gruppen
     GROUPS = [("Geräte", [("dash", "Übersicht"), ("devices", "Geräte verwalten"), ("neu", "Neue Geräte")]),
-              ("Netzwerk", [("funk", "Funk-Umgebung"), ("wohn", "Wohnung (Grundriss)"), ("hist", "Verlauf"), ("log", "Protokoll")]),
+              ("Netzwerk", [("wake", "PC aufwecken"), ("funk", "Funk-Umgebung"), ("wohn", "Wohnung (Grundriss)"), ("hist", "Verlauf"), ("log", "Protokoll")]),
               ("Einstellungen", [("sound", "Töne & Priorität"), ("set", "Einstellungen")])]
 
     def build_drawer(self):

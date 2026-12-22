@@ -1477,6 +1477,106 @@ PAGE_CSS = ("body{margin:0;min-height:100vh;display:flex;align-items:center;just
 FAILS = {}
 
 
+# ---------------------------------------------------------------- PC aufwecken (Wake-on-LAN / WLAN)
+def norm_mac(mac):
+    h = re.sub(r"[\s:.\-]", "", str(mac or "")).upper()
+    if not re.fullmatch(r"[0-9A-F]{12}", h) or h in ("0" * 12, "F" * 12):
+        return ""
+    return ":".join(h[i:i + 2] for i in range(0, 12, 2))
+
+
+def wol_send(mac, ip=""):
+    """Magic Packet ins eigene Netz senden (mehrfach, Port 9 und 7)."""
+    packet = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+    targets = ["255.255.255.255"]
+    for a in (ip, my_ip()):
+        if a and a.count(".") == 3 and not a.startswith("127."):
+            targets.append(a.rsplit(".", 1)[0] + ".255")
+    sent = 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for _ in range(3):
+            for t in dict.fromkeys(targets):
+                for port in (9, 7):
+                    try:
+                        s.sendto(packet, (t, port))
+                        sent += 1
+                    except OSError:
+                        pass
+    if not sent:
+        raise RuntimeError("Aufweckpaket konnte nicht gesendet werden")
+
+
+def wol_list():
+    with LOCK:
+        pcs = [dict(p) for p in cfg.get("wol", [])]
+    with cf.ThreadPoolExecutor(8) as ex:
+        ms = list(ex.map(lambda p: quick_ping(p["ip"]) if p.get("ip") else None, pcs))
+    for p, m in zip(pcs, ms):
+        p["status"] = ("EIN" if m is not None else "AUS") if p.get("ip") else ""
+    return pcs
+
+
+def wol_action(b):
+    akt = str(b.get("aktion", ""))
+    if akt == "add":
+        ip = str(b.get("ip", "")).strip()
+        ip = str(ipaddress.IPv4Address(ip)) if ip else ""
+        mac = norm_mac(b.get("mac")) or (norm_mac(arp_table().get(ip)) if ip and not str(b.get("mac", "")).strip() else "")
+        if not mac:
+            raise RuntimeError("Bitte eine gültige MAC-Adresse eintragen, z. B. AA:BB:CC:DD:EE:FF")
+        with LOCK:
+            pcs = [p for p in cfg.get("wol", []) if p["mac"] != mac]
+            pcs.append({"name": str(b.get("name", "")).strip()[:40] or "PC", "mac": mac, "ip": ip})
+            cfg["wol"] = pcs[-30:]
+            save_cfg()
+        return
+    mac = norm_mac(b.get("mac"))
+    with LOCK:
+        pc = next((dict(p) for p in cfg.get("wol", []) if p["mac"] == mac), None)
+    if not pc:
+        raise RuntimeError("PC nicht gefunden")
+    if akt == "wake":
+        wol_send(pc["mac"], pc.get("ip", ""))
+    elif akt == "del":
+        with LOCK:
+            cfg["wol"] = [p for p in cfg.get("wol", []) if p["mac"] != mac]
+            save_cfg()
+    else:
+        raise RuntimeError("Unbekannte Aktion")
+
+
+WECKEN_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC aufwecken</title><style>
+*{box-sizing:border-box}body{margin:0;background:#EEF2FA;color:#14213D;font-family:Segoe UI,Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px}h1{font-size:24px;margin:8px 0 14px}h2{font-size:17px;margin:0 0 10px}
+.c{background:#fff;border-radius:20px;padding:16px;margin-bottom:12px;box-shadow:0 1px 8px rgba(20,33,61,.08)}
+a.zur{color:#2F6BFF;font-weight:700;text-decoration:none}input{width:100%;min-height:46px;border:1px solid #DCE6F7;border-radius:12px;padding:0 12px;font-size:16px;margin-bottom:8px}
+button{min-height:46px;border:0;border-radius:14px;padding:0 16px;font-size:15px;font-weight:700;background:#2F6BFF;color:#fff}
+button.w{background:#E8EEFB;color:#14213D}.pc{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.pc div{flex:1;min-width:150px}
+.s{font-size:13px;color:#51607E}pre{background:#14213D;color:#fff;border-radius:12px;padding:12px;font-size:13px;white-space:pre-wrap;word-break:break-all}
+#msg{font-weight:700;min-height:22px;margin-bottom:8px}li{margin-bottom:6px}</style></head><body><main>
+<a class="zur" href="/m">‹ Zurück</a><h1>PC aufwecken</h1><div id="msg" role="status"></div><div id="list"></div>
+<div class="c"><h2>PC hinzufügen</h2><input id="nm" placeholder="Name, z. B. Haupt-PC"><input id="mac" placeholder="MAC-Adresse, z. B. AA:BB:CC:DD:EE:FF">
+<input id="ip" placeholder="IP-Adresse des PCs (zeigt EIN/AUS)"><button id="add">Speichern</button></div>
+<div class="c"><h2>Kann mein PC geweckt werden?</h2><div class="s">Am PC, der geweckt werden soll, PowerShell als Administrator öffnen. Zum Prüfen:</div>
+<pre>Get-NetAdapter -Physical | Format-List Name,InterfaceDescription,MacAddress
+Get-NetAdapterPowerManagement
+powercfg /a</pre><div class="s"><b>Enabled</b> = an, <b>Disabled</b> = vorhanden, aber aus, <b>Unsupported</b> = geht nicht.</div>
+<div class="s" style="margin-top:10px">Einschalten (Name des Adapters, meist WLAN):</div><pre>Enable-NetAdapterPowerManagement -Name "WLAN" -WakeOnMagicPacket</pre>
+<ul class="s"><li>PC in den Standby schicken, nicht herunterfahren. Netzteil angeschlossen lassen.</li><li>PC und Server müssen im selben Heimnetz sein.</li>
+<li>Klappt es nicht: im Geräte-Manager beim Adapter unter „Erweitert“ und „Energieverwaltung“ das Aufwecken erlauben.</li></ul></div></main><script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function load(){try{const r=await fetch('/api/wol'),j=await r.json();if(!r.ok||!j.pcs)throw 0;
+ $('#list').innerHTML=j.pcs.map(p=>`<div class="c pc"><div><b>${esc(p.name)}</b>${p.status?' · '+(p.status==='EIN'?'<span style="color:#1E9E5C">EIN</span>':'<span style="color:#e5384a">AUS</span>'):''}<div class="s">${esc(p.mac)} ${esc(p.ip)}</div></div><button data-a="wake" data-m="${esc(p.mac)}">Aufwecken</button><button class="w" data-a="del" data-m="${esc(p.mac)}">Löschen</button></div>`).join('')||'<div class="c s">Noch kein PC eingetragen.</div>'}catch(e){$('#msg').textContent='Server nicht erreichbar oder noch nicht aktualisiert.'}}
+async function act(b){try{const r=await fetch('/api/wol',{method:'POST',body:JSON.stringify(b)}),j=await r.json();if(!r.ok||j.fehler)throw j.fehler||'Fehlgeschlagen';
+ $('#msg').textContent=b.aktion==='wake'?'Aufweckpaket gesendet. Das Aufwachen kann bis zu einer Minute dauern.':'Gespeichert';load();return true}catch(e){$('#msg').textContent=e}}
+$('#list').onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;if(b.dataset.a==='del'&&!confirm('PC wirklich löschen?'))return;act({aktion:b.dataset.a,mac:b.dataset.m})};
+$('#add').onclick=async()=>{if(await act({aktion:'add',name:$('#nm').value,mac:$('#mac').value,ip:$('#ip').value}))['#nm','#mac','#ip'].forEach(s=>$(s).value='')};
+load();setInterval(load,8000);
+</script></body></html>"""
+
+
 def login_page(setup=False, msg=""):
     titel = "Zugangscode festlegen" if setup else "IP Monitor"
     text = ("Willkommen! Lege jetzt den Zugangscode fest (mind. 8 Zeichen). Damit meldest du dich später in der App und auf dem Handy an."
@@ -1708,6 +1808,7 @@ const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
  {id:'geraete',t:'Geräte',i:IC.dev,k:[['Alle Geräte','/m'],['Gerät hinzufügen',A+'#ips'],['Netz scannen',A+'#rangecard']]},
  {id:'verlauf',t:'Verlauf und Protokoll',i:IC.clock,k:[['Zuletzt online / offline',A+'#lastcard'],['Protokoll',A+'&log=1'],['Diagramme',A+'#chartcard']]},
  {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard'],['Wohnung (Grundriss)','/wohnung']]},
+ {id:'wake',t:'PC aufwecken',i:'M12 3v8M7 6a8 8 0 1 0 10 0',go:'/wecken'},
  {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
  {id:'speed',t:'Geschwindigkeit (Up/Download)',i:IC.bars,go:'js:spd'},
  {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set#setcard'],['Meldungen (Push)',A+'&open=set#setcard'],['NAS: Zuhause / Unterwegs','js:app'],['Fingerabdruck beim Start an/aus','js:bio'],['Server aktualisieren','js:upd']]}];
@@ -1830,6 +1931,10 @@ class H(BaseHTTPRequestHandler):
                 if u.path == "/" and not [k for k in q if k != "t"]:
                     return self.send(200, MOBILE_HTML, "text/html; charset=utf-8", extra)
                 return self.send(200, HTML, "text/html; charset=utf-8", extra)
+            if u.path == "/wecken":
+                return self.send(200, WECKEN_HTML, "text/html; charset=utf-8")
+            if u.path == "/api/wol":
+                return self.send(200, json.dumps({"pcs": wol_list()}))
             if u.path == "/api/neu":
                 return self.send(200, json.dumps({"liste": neu_list()}))
             if u.path == "/api/settings":
@@ -1906,6 +2011,8 @@ class H(BaseHTTPRequestHandler):
                     cfg["devices"] = [d for d in cfg["devices"] if d["ip"] != b.get("ip")]
                     state.pop(b.get("ip"), None)
                     save_cfg()
+            elif u.path == "/api/wol":
+                wol_action(b)
             elif u.path == "/api/wohnung":                   # Grundriss + Markierungen speichern
                 if isinstance(b, dict) and isinstance(b.get("rooms"), list) and len(json.dumps(b)) < 200000:
                     with open(os.path.join(DATA_DIR, "wohnung.json"), "w", encoding="utf-8") as f:
