@@ -24,6 +24,7 @@ import customtkinter as ctk
 import funk
 import gui_kit as K
 import monitor_core as core
+import schwarzbild
 import sounds
 from gui_kit import C, ANIM, card, button, badge, label, font, PulseDot, Hero, Chart, Spark, IPGrid, mix
 
@@ -3692,9 +3693,61 @@ class WakePage(Page):
         self.app.toast("Oben eingetragen, IP prüfen und speichern")
 
 
+# ---------------------------------------------------------------- Seite: Herunterfahren (schwarzes Bild)
+class OffPage(Page):
+    title, subtitle = "Herunterfahren", "Schwarzes Bild statt echtem Herunterfahren – der PC läuft weiter"
+
+    def build(self):
+        s = self.section("Windows-Knopf", "Blendet Herunterfahren, Neu starten und Energie sparen im Startmenü aus. "
+                         "Gilt nach dem Ab- und wieder Anmelden. Die Taste am Gehäuse bleibt aktiv.")
+        self.sw = ctk.CTkSwitch(s.inner, text="Windows-Herunterfahren deaktivieren", font=font(13, "bold"), command=self.toggle)
+        self.sw.pack(anchor="w")
+        if schwarzbild.knopf_ausgeblendet():
+            self.sw.select()
+        b = self.section("Schwarzes Bild", f"Maus und Tastatur sind {schwarzbild.MINUTEN} Minuten gesperrt, danach kommt Windows zurück. "
+                         "Notausgang: Strg+Alt+Entf, dann Esc.")
+        row = ctk.CTkFrame(b.inner, fg_color="transparent")
+        row.pack(fill="x")
+        button(row, "Jetzt „herunterfahren“", lambda: self.run(schwarzbild.starten), "primary", width=200).pack(side="left", padx=(0, 8))
+        button(row, "Knopf auf den Desktop", lambda: self.run(schwarzbild.desktop_verknuepfung, "Verknüpfung erstellt"), "soft", width=200).pack(side="left")
+        v = self.section("Protokoll")
+        self.info = label(v.inner, "", 12, anchor="w", justify="left")
+        self.info.pack(fill="x")
+        self.refresh()
+
+    def refresh(self):
+        self.info.configure(text="\n".join(schwarzbild.verlauf(DATA_DIR)) or "Noch kein Eintrag.")
+
+    def run(self, fn, ok=None):
+        if os.name != "nt":
+            self.app.toast("Nur unter Windows möglich", True)
+            return
+
+        def done(r):
+            if isinstance(r, Exception):
+                self.app.toast(str(r), True)
+            elif ok:
+                self.app.toast(ok)
+        self.app.bg(fn, done)
+
+    def toggle(self):
+        an = bool(self.sw.get())
+
+        def done(r):
+            if isinstance(r, Exception):
+                self.app.toast(str(r), True)
+                self.sw.deselect() if an else self.sw.select()
+            else:
+                self.app.toast("Gespeichert – bitte einmal ab- und wieder anmelden")
+        if os.name != "nt":
+            done(RuntimeError("Nur unter Windows möglich"))
+            return
+        self.app.bg(lambda: schwarzbild.knopf_setzen(an), done)
+
+
 NAV = [("home", "⌂", "Geräte", HomePage), ("dash", "▦", "Übersicht", DashboardPage), ("devices", "▤", "Geräte", DevicesPage), ("neu", "✚", "Neue Geräte", NeuPage), ("funk", "✺", "Funk-Umgebung", FunkPage), ("wohn", "⌂", "Wohnung", WohnungPage),
        ("hist", "◷", "Verlauf", HistoryPage), ("log", "≡", "Protokoll", LogPage), ("sound", "♪", "Töne & Priorität", SoundPage),
-       ("set", "⚙", "Einstellungen", SettingsPage), ("wake", "⏻", "PC aufwecken", WakePage)]
+       ("set", "⚙", "Einstellungen", SettingsPage), ("wake", "⏻", "PC aufwecken", WakePage), ("off", "■", "Herunterfahren", OffPage)]
 
 
 class App(ctk.CTk):
@@ -3808,7 +3861,7 @@ class App(ctk.CTk):
 
     # ---- Menue von rechts mit aufklappbaren Gruppen
     GROUPS = [("Geräte", [("dash", "Übersicht"), ("devices", "Geräte verwalten"), ("neu", "Neue Geräte")]),
-              ("Netzwerk", [("wake", "PC aufwecken"), ("funk", "Funk-Umgebung"), ("wohn", "Wohnung (Grundriss)"), ("hist", "Verlauf"), ("log", "Protokoll")]),
+              ("Netzwerk", [("wake", "PC aufwecken"), ("off", "Herunterfahren"), ("funk", "Funk-Umgebung"), ("wohn", "Wohnung (Grundriss)"), ("hist", "Verlauf"), ("log", "Protokoll")]),
               ("Einstellungen", [("sound", "Töne & Priorität"), ("set", "Einstellungen")])]
 
     def build_drawer(self):
@@ -4359,6 +4412,9 @@ def ctrl_send(cmd, timeout=1.5):
 
 def main():
     args = sys.argv[1:]
+    if "--schwarz" in args:                                          # eigener Prozess, als Administrator
+        schwarzbild.zeigen(DATA_DIR)
+        return
     tray, mini = "--tray" in args, "--mini" in args
     v = ctrl_send("VERSION")
     if v:                                                            # laeuft schon
