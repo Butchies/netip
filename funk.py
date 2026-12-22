@@ -239,6 +239,11 @@ class Funk:
     def timeout(self):
         return max(60, int(self.cfg["weg_nach"]) * int(self.cfg["intervall"]))
 
+    @staticmethod
+    def _benannt(d):
+        nm = (d.get("usernm") or d.get("name") or "").strip()
+        return bool(d.get("watch") or (nm and not nm.startswith("(") and nm.lower() not in ("unknown", "n/a")))
+
     def event(self, art, d, text, now):
         e = {"id": self.next_id, "zeit": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)), "art": art, "typ": d["typ"],
              "name": d.get("usernm") or d["name"], "mac": d["mac"], "text": text}
@@ -264,6 +269,10 @@ class Funk:
                          "neu": bool(self.baseline[f["typ"]]), "watch": False, "best": f.get("rssi"), "lrssi": f.get("rssi"), "vendor": "",
                          "in_range": False, "usernm": "", "last": now}
                     self.dev[key] = d
+                    if d["typ"] == "ble" and not self._benannt(d):
+                        d["neu"] = False                      # anonym: wechselnde Adresse, kein Name -> nicht als "neu" melden
+                    elif d["typ"] == "ble" and d["name"] and any(o["typ"] == "ble" and o["name"] == d["name"] for o in self.dev.values() if o is not d):
+                        d["neu"] = False                      # gleicher Name wie ein bekanntes Geraet: vermutlich nur neue Zufalls-Adresse
                     if d["neu"]:
                         ev.append(self.event("NEU", d, "neu in Reichweite", now))
                 nm = str(f.get("name", ""))[:80]
@@ -329,10 +338,13 @@ class Funk:
                     continue
                 if art in ("wlan", "ble") and d["typ"] != art:
                     continue
-                if art == "neu" and not d["neu"]:
+                if art == "neu" and (not d["neu"] or (d["typ"] == "ble" and not self._benannt(d))):
                     continue
                 x = dict(d)
                 x["key"] = key
+                x["anonym"] = d["typ"] == "ble" and not self._benannt(d)
+                if x["anonym"]:
+                    x["neu"] = False
                 nm = d["name"]
                 if not d.get("usernm") and (not nm.strip() or nm.strip().lower() in ("(ohne namen)", "(versteckt)", "(hidden)")):
                     # ohne eigenen Namen: Hersteller/Art und Ende der MAC zeigen, damit man das Geraet erkennt
@@ -348,7 +360,14 @@ class Funk:
 
     def view(self):
         with self.lock:
-            return {"cfg": dict(self.cfg), "kategorien": KATEGORIEN, "dev": self.items(), "events": self.events[-40:],
+            namen = {x["key"]: x for x in self.items()}
+            evs = []
+            for e in self.events[-80:]:
+                x = namen.get(e["typ"][0] + ":" + str(e["mac"]).lower())
+                if x is None or x.get("anonym"):
+                    continue
+                evs.append(dict(e, name=x["anzeige"]))
+            return {"cfg": dict(self.cfg), "kategorien": KATEGORIEN, "dev": self.items(), "events": evs[-40:],
                     "quellen": {k: dict(v) for k, v in self.quellen.items()}, "zeit": time.time()}
 
     def act(self, b):
