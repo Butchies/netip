@@ -593,6 +593,39 @@ def discover_loop():
         STOP.wait(max(60, int(cfg.get("discover", 300))))
 
 
+def fast_new_loop():
+    """Schnelle Suche nach NEUEN Geraeten: alle 20 Sek. nur die noch unbekannten Adressen anpingen und den ARP-Cache lesen.
+    So wird ein Geraet gemeldet, sobald es online geht, ohne auf die grosse Suche (Einstellung) zu warten."""
+    STOP.wait(30)
+    while not STOP.is_set():
+        try:
+            if REG.get("baseline"):
+                prefix = default_prefix()
+                with LOCK:
+                    known = {e["ip"] for e in REG["devs"].values()} | {e["mac"] for e in REG["devs"].values() if e.get("mac")}
+                ips = [f"{prefix}.{i}" for i in range(1, 255) if f"{prefix}.{i}" not in known]
+                with cf.ThreadPoolExecutor(48) as ex:
+                    pings = dict(zip(ips, ex.map(quick_ping, ips)))
+                arp = {ip: mac for ip, mac in arp_table().items() if ip.startswith(prefix + ".")}
+                hosts = []
+                with LOCK:
+                    macs_known = {e["mac"] for e in REG["devs"].values() if e.get("mac")}
+                    ips_known = {e["ip"] for e in REG["devs"].values()}
+                for ip in set(ips) | set(arp):
+                    mac = arp.get(ip, "")
+                    if (mac and mac in macs_known) or (not mac and ip in ips_known):
+                        continue
+                    if pings.get(ip) is None and not mac:
+                        continue
+                    hosts.append({"ip": ip, "mac": mac, "belegt": True, "name": best_name(mac, quick_name(ip))})
+                if hosts:
+                    reg_update(hosts)
+                    threading.Thread(target=vendor_worker, args=([h["mac"] for h in hosts if h["mac"]],), daemon=True).start()
+        except Exception:
+            pass
+        STOP.wait(20)
+
+
 # ---------------------------------------------------------------- Beenden
 def stop_all():
     try:
@@ -1983,7 +2016,7 @@ def funk_loop():
 
 def start_engine():
     funk_init()
-    for fn in (monitor_loop, traffic_loop, discover_loop, funk_loop):
+    for fn in (monitor_loop, traffic_loop, discover_loop, fast_new_loop, funk_loop):
         threading.Thread(target=fn, daemon=True).start()
 
 
