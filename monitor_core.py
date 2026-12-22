@@ -307,6 +307,75 @@ def monitor_loop():
     save_hist()
 
 
+MON_DE = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+TAG_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
+
+def bands(ip, rng):
+    """Ein/Aus-Baender aus dem Protokoll: Tag = 24 Std, Woche = 7 Tage, Monat = Tage, Jahr = Monate."""
+    import datetime as dt
+    now = time.time()
+    ev = []
+    with LOCK:
+        for r in log:
+            if len(r) >= 4 and r[1] == ip and r[3] in ("EIN", "AUS"):
+                try:
+                    ev.append((time.mktime(time.strptime(r[0], "%d.%m.%Y %H:%M:%S")), r[3]))
+                except Exception:
+                    pass
+    ev.sort()
+    iv = [(ev[i][0], ev[i + 1][0] if i + 1 < len(ev) else now, ev[i][1]) for i in range(len(ev))]
+    first = ev[0][0] if ev else None
+
+    def win(a, b, label):
+        end = min(b, now)
+        span = float(b - a) or 1.0
+        segs, on, off, outs = [], 0.0, 0.0, 0
+        if end <= a:
+            return {"label": label, "segs": [], "fl": 0, "p": None, "out": 0}
+        if first is None or first > a:
+            ue = min(end, first) if first else end
+            segs.append([0, round((ue - a) / span * 100, 2), "unk"])
+        for s0, e0, st in iv:
+            x, y = max(s0, a), min(e0, end)
+            if y <= x:
+                continue
+            if st == "AUS":
+                segs.append([round((x - a) / span * 100, 2), max(0.25, round((y - x) / span * 100, 2)), "off"])
+                off += y - x
+                if s0 >= a:
+                    outs += 1
+            else:
+                on += y - x
+        p = round(100.0 * on / (on + off), 1) if on + off > 0 else None
+        return {"label": label, "segs": segs, "fl": round((end - a) / span * 100, 2) if end < b else None, "p": p, "out": outs}
+
+    today = dt.date.today()
+    mid = lambda d: time.mktime(d.timetuple())
+    rows = []
+    if rng == "tag":
+        rows.append(win(mid(today), mid(today + dt.timedelta(days=1)), "Heute"))
+    elif rng == "woche":
+        for i in range(6, -1, -1):
+            d = today - dt.timedelta(days=i)
+            rows.append(win(mid(d), mid(d + dt.timedelta(days=1)), TAG_DE[d.weekday()]))
+    elif rng == "monat":
+        d = today.replace(day=1)
+        while d.month == today.month:
+            rows.append(win(mid(d), mid(d + dt.timedelta(days=1)), str(d.day) + "."))
+            d += dt.timedelta(days=1)
+    else:
+        for m in range(1, 13):
+            a = dt.date(today.year, m, 1)
+            b = dt.date(today.year + (m == 12), m % 12 + 1, 1)
+            rows.append(win(mid(a), mid(b), MON_DE[m - 1]))
+    tot_on = sum(1 for r in rows if r["p"] is not None)
+    ps = [r["p"] for r in rows if r["p"] is not None]
+    return {"rows": rows, "outs": sum(r["out"] for r in rows),
+            "p": round(sum(ps) / len(ps), 1) if ps else None, "seit": fmt(first) if first else ""}
+
+
+
 def snapshot():
     now = time.time()
     with LOCK:
@@ -1287,7 +1356,19 @@ function ivScan(d){if(d.fehler)return '<div style="color:#9b1c24">'+esc(d.fehler
   ...(d.upnp||[]).map(u=>ivRow('UPnP',kv(u))),ivRow('Hinweis',esc(d.hinweis||'')),ivRow('Auslesen dauerte',d.dauer_s!=null?d.dauer_s+' s':'')])+
  (ports.length?ivSec('Offene Ports und Dienste ('+ports.length+')',ports):'<h3>Offene Ports und Dienste</h3><div class="mu">Keine der geprüften Ports offen.</div>')}
 function ivLog(ip,log){const rows=(log||[]).filter(l=>l[1]===ip).slice(0,15);
- return rows.length?`<h3>Letzte Ereignisse</h3><div style="display:flex;flex-direction:column;gap:4px">${rows.map(l=>`<div class="row" style="gap:10px;font-size:14px"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${evc(l[3])}">${esc(l[3])}</b><span class="mu">${esc(l[4])}</span></div>`).join('')}</div>`:''}
+ return '<div id="ivbd" data-ip="'+esc(ip)+'"></div>'+(rows.length?`<h3>Letzte Ereignisse</h3><div style="display:flex;flex-direction:column;gap:4px">${rows.map(l=>`<div class="row" style="gap:10px;font-size:14px"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${evc(l[3])}">${esc(l[3])}</b><span class="mu">${esc(l[4])}</span></div>`).join('')}</div>`:'')}
+let BDR='tag';
+function ivBandHtml(j,rng){const R=j.rows||[],big=rng==='tag',h=big?34:rng==='monat'?12:rng==='jahr'?22:24,gap=rng==='monat'?5:rng==='jahr'?10:12;
+ const tabs=[['tag','Tag'],['woche','Woche'],['monat','Monat'],['jahr','Jahr']].map(t=>`<button data-act="bdtab" data-rng="${t[0]}" style="flex:1;min-height:44px;border:0;border-radius:10px;font:600 15px inherit;cursor:pointer;background:${rng===t[0]?'#2f6bff':'transparent'};color:${rng===t[0]?'#fff':'#26324d'}">${t[1]}</button>`).join('');
+ const rows=R.map(r=>{const sg=(r.segs||[]).map(s=>`<div style="position:absolute;top:0;bottom:0;left:${s[0]}%;width:${s[1]}%;background:${s[2]==='unk'?'#C9D3E3':'#E5484D'}"></div>`).join('')+(r.fl!=null?`<div style="position:absolute;top:0;bottom:0;left:${r.fl}%;right:0;background:#E6EEF9"></div>`:'');
+  return `<div style="display:flex;align-items:center;gap:10px"><div style="width:36px;font-size:13px;font-weight:600">${esc(r.label)}</div><div style="position:relative;flex:1;height:${h}px;border-radius:5px;background:#1E9E5A;overflow:hidden">${sg}</div><div style="width:54px;text-align:right;font-size:13px">${r.p!=null&&rng!=='monat'?String(r.p).replace('.',',')+' %':''}</div></div>`}).join('');
+ const scale=big?'<div style="display:flex;gap:10px"><div style="width:36px"></div><div style="flex:1;display:flex;justify-content:space-between;font-size:11px;color:#5B6B86"><span>0</span><span>6</span><span>12</span><span>18</span><span>24 Uhr</span></div><div style="width:54px"></div></div>':'';
+ const ti={tag:'Heute',woche:'Letzte 7 Tage',monat:'Dieser Monat',jahr:'Dieses Jahr'}[rng];
+ return `<h3>Zeitleiste Ein / Aus</h3><div style="display:flex;gap:6px;background:#EEF3FB;padding:5px;border-radius:14px">${tabs}</div>
+ <div class="row" style="justify-content:space-between;margin:10px 0 8px"><span class="mu" style="font-size:13px">${ti}</span><b style="font-size:13px">${j.outs} × aus${j.p!=null?' · '+String(j.p).replace('.',',')+' % online':''}</b></div>
+ <div style="display:flex;flex-direction:column;gap:${gap}px">${rows}${scale}</div>
+ <div style="display:flex;gap:14px;font-size:12px;margin-top:10px;flex-wrap:wrap"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#1E9E5A"></i> EIN</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#E5484D"></i> AUS</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#C9D3E3"></i> unbekannt</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#E6EEF9;border:1px solid #cfd9ea"></i> noch offen</span></div>`}
+async function ivBand(ip,rng){BDR=rng||BDR;const el=$('#ivbd');if(!el)return;try{const j=await (await fetch('/api/bands?ip='+encodeURIComponent(ip)+'&rng='+BDR)).json();if($('#ivbd')){$('#ivbd').dataset.ip=ip;$('#ivbd').innerHTML=ivBandHtml(j,BDR)}}catch(e){}}
 function ackDev(ip){const d=S&&S.devices.find(x=>x.ip===ip);if(d&&d.blink){d.blink=false;try{render();renderLast()}catch(e){}fetch('/api/ack',{method:'POST',body:JSON.stringify({ip:ip}),keepalive:true})}}
 function openFunk(key,live){IVK=key;const d=(FK&&FK.dev||[]).find(x=>x.key===key);if(!d)return;const t=d.typ==='wlan'?'WLAN-Netz':'Bluetooth-Gerät',tf=x=>x?ft(x):'';
  $('#ivh').textContent='Funk-Info';$('#ivb').innerHTML=`<div class="row" style="gap:10px"><span class="pill" style="background:${d.typ==='wlan'?'#2f6bff':'#7a5cff'};color:#fff">${d.typ==='wlan'?'WLAN':'BT'}</span><b style="font-size:18px">${esc(d.anzeige)}</b></div>`+
@@ -1303,7 +1384,7 @@ async function openInfo(ip){IVK=null;ackDev(ip);const d=(S?S.devices:[]).find(x=
  let router='',log=[];try{router=((await (await fetch('/api/traffic')).json()).router||{}).ip||''}catch(e){}
  try{log=(await (await fetch('/api/log')).json()).log}catch(e){}
  if($('#iv').style.display==='none'||$('#ivh').textContent!=='Geräte-Info '+ip)return;
- $('#ivrest').outerHTML='<div id="ivrest">'+ivNet(d,router)+'<div id="ivscan" class="mu" style="margin-top:12px">Lese Gerät aus …</div>'+ivLog(ip,log)+'</div>';
+ $('#ivrest').outerHTML='<div id="ivrest">'+ivNet(d,router)+'<div id="ivscan" class="mu" style="margin-top:12px">Lese Gerät aus …</div>'+ivLog(ip,log)+'</div>';ivBand(ip);
  let sc;try{sc=await (await fetch('/api/scan?ip='+encodeURIComponent(ip))).json()}catch(e){sc={fehler:'Auslesen fehlgeschlagen: '+e}}
  if($('#ivh').textContent==='Geräte-Info '+ip&&$('#ivscan'))$('#ivscan').outerHTML='<div>'+ivScan(sc)+'</div>'}
 async function sweep(){const net=(TEXT.trim().split(/[\s,;]+/)[0]||'').includes('/')?TEXT.trim().split(/[\s,;]+/)[0]:'192.168.178.0/24';
@@ -1315,7 +1396,7 @@ document.addEventListener('change',e=>{const b=e.target.closest('[data-act=fkats
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act,ip=b.dataset.ip;
  if(a==='view')setView(b.dataset.v);else if(a==='add')doAdd();else if(a==='example'){TEXT='192.168.178.60-63, 10.0.0.5';$('#ips').value=TEXT;$('#cmd').value=TEXT;refreshEntry()}
  else if(a==='scan')sweep();else if(a==='iv'){await post('/api/interval',{sec:+b.dataset.v});load()}
- else if(a==='del'){await post('/api/remove',{ip});load()}else if(a==='info')openInfo(ip);else if(a==='finfo')openFunk(b.dataset.k);else if(a==='ivclose'){IVK=null;$('#iv').style.display='none'}else if(a==='ivbg'){if(e.target.id==='iv')$('#iv').style.display='none'}else if(a==='ivchart'){$('#iv').style.display='none';CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}else if(a==='ivlog'){$('#iv').style.display='none';openLog(ip)}else if(a==='closex')$('#extra').innerHTML='';
+ else if(a==='del'){await post('/api/remove',{ip});load()}else if(a==='info')openInfo(ip);else if(a==='finfo')openFunk(b.dataset.k);else if(a==='bdtab'){const e=$('#ivbd');if(e)ivBand(e.dataset.ip,b.dataset.rng)}else if(a==='ivclose'){IVK=null;$('#iv').style.display='none'}else if(a==='ivbg'){if(e.target.id==='iv')$('#iv').style.display='none'}else if(a==='ivchart'){$('#iv').style.display='none';CD=ip;chartCtl();loadChart();$('#chartcard').scrollIntoView({behavior:'smooth'})}else if(a==='ivlog'){$('#iv').style.display='none';openLog(ip)}else if(a==='closex')$('#extra').innerHTML='';
  else if(a==='ren'){const v=prompt('Name für '+ip,b.dataset.n);if(v!==null){await post('/api/rename',{ip,name:v});load()}}
  else if(a==='clear'){if(confirm('Protokoll wirklich leeren?')){await post('/api/clearlog');load()}}
  else if(a==='addfound'){await post('/api/add',{ip:(window._f||[]).map(g=>g.ip).join(' '),name:''});$('#extra').innerHTML='';load()}
@@ -1766,6 +1847,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(chart_data(q.get("range", ["m"])[0], q.get("dev", ["all"])[0])))
             if u.path == "/api/log":
                 return self.send(200, json.dumps({"log": log[::-1]}))
+            if u.path == "/api/bands":
+                return self.send(200, json.dumps(bands(q.get("ip", [""])[0], q.get("rng", ["tag"])[0])))
             if u.path == "/api/speedtest":
                 return self.send(200, json.dumps(SPEED))
             if u.path == "/api/traffic":
