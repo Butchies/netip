@@ -2821,9 +2821,11 @@ class WohnungPage(Page):
 
     def watchlist(self, devs):
         ipd = (self.app.D.get("state") or {}).get("devices", [])
-        wf = [d for d in devs if d.get("watch")]
-        nf = [d for d in devs if d.get("neu")]
-        sig = (tuple(d["key"] for d in nf), tuple(bool(m.get("pin")) for m in self.plan["marks"]), tuple((d["key"], d["in_range"], (self.lastr(d) or -100) // 4, int(d.get("last", 0)) // 60) for d in wf), tuple((d["ip"], d["status"]) for d in ipd), tuple(m.get("key") for m in self.plan["marks"]))
+        pinned_keys = {m.get("key") for m in self.plan["marks"] if m.get("pin") and m.get("key")}
+        pf = [d for d in devs if d["key"] in pinned_keys]                                  # angepinnt / feste Geräte
+        nf = [d for d in devs if d.get("neu") and d["key"] not in pinned_keys]              # neu gefunden
+        wf = [d for d in devs if d.get("watch") and not d.get("neu") and d["key"] not in pinned_keys]   # überwacht
+        sig = (tuple(d["key"] for d in nf), tuple(d["key"] for d in pf), tuple(bool(m.get("pin")) for m in self.plan["marks"]), tuple((d["key"], d["in_range"], (self.lastr(d) or -100) // 4, int(d.get("last", 0)) // 60) for d in pf + wf), tuple((d["ip"], d["status"]) for d in ipd), tuple(m.get("key") for m in self.plan["marks"]))
         if sig == self.wsig:
             return
         self.wsig = sig
@@ -2842,22 +2844,26 @@ class WohnungPage(Page):
                 button(r, "Gesehen", lambda d=d: self.app.funk_act("ack", d["key"]), "soft", height=22, width=70).pack(side="right", padx=6, pady=(0, 5))
                 for w in (r, n):
                     w.bind("<Button-1>", lambda e, d=d: self.focus_funk(d))
-        label(self.wl, f"Funk ({len(wf)})", 12, "bold", C["blue2"], anchor="w").pack(fill="x", padx=8, pady=(4, 2))
-        if not wf:
-            label(self.wl, "Noch keins beobachtet – unter „Funk-Umgebung“ das Auge/Stern setzen.", 10, color=C["mu"], anchor="w", wraplength=196, justify="left").pack(fill="x", padx=8)
-        for d in wf:
-            r = ctk.CTkFrame(self.wl, fg_color="white" if d["key"] not in on_plan else C["sky"], corner_radius=10)
-            r.pack(fill="x", padx=4, pady=2)
-            t = "WLAN" if d["typ"] == "wlan" else "BT"
-            n = label(r, f"{t}  {d['anzeige'][:20]}", 11, "bold", anchor="w")
-            n.pack(fill="x", padx=8, pady=(5, 0))
-            sub = label(r, (self.dtext(d["rssi"], d["typ"]) + f" · {self.qual(d['rssi'])[0]} % {self.qual(d['rssi'])[1]}") if d["in_range"] else self.gone_txt(d), 10, color=C["ok"] if d["in_range"] else C["mu"], anchor="w", wraplength=150, justify="left")
-            sub.pack(fill="x", padx=8, pady=(0, 5))
-            pm = next((q for q in self.plan["marks"] if q.get("key") == d["key"]), None)
-            button(r, "📌" if pm and pm.get("pin") else "📍", lambda d=d: self.pin_toggle(d["key"]), "soft", height=24, width=34).place(relx=1.0, rely=0.5, x=-6, anchor="e")
-            for w in (r, n, sub):
-                w.bind("<Button-1>", lambda e, d=d: self.focus_funk(d))
-                w.bind("<Button-3>", lambda e, d=d: self.wmenu(d, e))
+
+        def funk_rows(title, lst, leer, titelcol):
+            label(self.wl, f"{title} ({len(lst)})", 12, "bold", titelcol, anchor="w").pack(fill="x", padx=8, pady=(8, 2))
+            if not lst:
+                label(self.wl, leer, 10, color=C["mu"], anchor="w", wraplength=196, justify="left").pack(fill="x", padx=8)
+            for d in lst:
+                r = ctk.CTkFrame(self.wl, fg_color="white" if d["key"] not in on_plan else C["sky"], corner_radius=10)
+                r.pack(fill="x", padx=4, pady=2)
+                t = "WLAN" if d["typ"] == "wlan" else "BT"
+                n = label(r, f"{t}  {d['anzeige'][:20]}", 11, "bold", anchor="w")
+                n.pack(fill="x", padx=8, pady=(5, 0))
+                sub = label(r, (self.dtext(d["rssi"], d["typ"]) + f" · {self.qual(d['rssi'])[0]} % {self.qual(d['rssi'])[1]}") if d["in_range"] else self.gone_txt(d), 10, color=C["ok"] if d["in_range"] else C["mu"], anchor="w", wraplength=150, justify="left")
+                sub.pack(fill="x", padx=8, pady=(0, 5))
+                pm = next((q for q in self.plan["marks"] if q.get("key") == d["key"]), None)
+                button(r, "📌" if pm and pm.get("pin") else "📍", lambda d=d: self.pin_toggle(d["key"]), "soft", height=24, width=34).place(relx=1.0, rely=0.5, x=-6, anchor="e")
+                for w in (r, n, sub):
+                    w.bind("<Button-1>", lambda e, d=d: self.focus_funk(d))
+                    w.bind("<Button-3>", lambda e, d=d: self.wmenu(d, e))
+        funk_rows("Überwacht", wf, "Noch keins überwacht – unter „Funk-Umgebung“ das Auge/Stern setzen.", C["blue2"])
+        funk_rows("Angepinnt / feste Geräte", pf, "Noch nichts angepinnt – 📍 antippen, dann ist das Gerät fest.", C["blue2"])
         label(self.wl, f"Geräte ({len(ipd)})", 12, "bold", C["blue2"], anchor="w").pack(fill="x", padx=8, pady=(10, 2))
         for d in sorted(ipd, key=lambda d: (d["status"] != "AUS", dev_name(d).lower())):
             r = ctk.CTkFrame(self.wl, fg_color="white" if d["ip"] not in on_plan else C["sky"], corner_radius=10)
