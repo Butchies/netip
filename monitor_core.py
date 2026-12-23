@@ -162,7 +162,7 @@ def load():
         pass
     try:
         with open(LOGF, newline="", encoding="utf-8") as f:
-            log = list(csv.reader(f, delimiter=";"))[-3000:]
+            log = list(csv.reader(f, delimiter=";"))[-300000:]
     except Exception:
         log = []
 
@@ -185,7 +185,7 @@ def add_log(ip, name, event, note=""):
             threading.Thread(target=push_event, daemon=True, args=(
                 titel, wer, al["prio"], {"AUS": "red_circle", "EIN": "green_circle", "NEU": "new"}[event])).start()
     log.append(row)
-    del log[:-3000]
+    del log[:-300000]
     try:
         with open(LOGF, "a", newline="", encoding="utf-8") as f:
             csv.writer(f, delimiter=";").writerow(row)
@@ -1320,7 +1320,7 @@ function renderLog(){const dv=$('#lvdev').value,ev=$('#lvev').value,q=$('#lvq').
  const rows=LOGALL.filter(l=>(!dv||l[1]===dv)&&(!ev||l[3]===ev)&&(!q||l.join(' ').toLowerCase().includes(q)));
  $('#lvcount').textContent=rows.length+' von '+LOGALL.length+' Einträgen – Klick auf einen Eintrag öffnet das Gerät';
  $('#lvlist').innerHTML=rows.slice(0,500).map(l=>`<button class="lrow" data-act="logrow" data-ip="${esc(l[1])}"><span class="mono mu" style="font-size:13px">${esc(l[0])}</span><b style="color:${evc(l[3])};min-width:34px">${esc(l[3])}</b><span style="font-weight:700">${esc(l[2]||l[1])}</span><span class="mono mu" style="font-size:13px">${esc(l[1])}</span><span class="mu" style="font-size:13px">${esc(l[4])}</span></button>`).join('')||'<div class="mu">Keine Einträge.</div>'+(rows.length>500?'':'')}
-async function openLog(ip){LOGALL=(await (await fetch('/api/log')).json()).log;
+async function openLog(ip){LOGALL=(await (await fetch('/api/log?all=1')).json()).log;
  $('#lvdev').innerHTML='<option value="">Alle Geräte</option>'+[...new Set(LOGALL.map(l=>l[1]))].map(i=>`<option value="${esc(i)}">${esc(i)}</option>`).join('');
  $('#lvdev').value=ip||'';$('#lvev').value='';$('#lvq').value='';renderLog();$('#lv').style.display='flex'}
 ['#lvdev','#lvev'].forEach(i=>$(i).onchange=renderLog);$('#lvq').oninput=renderLog;
@@ -1460,7 +1460,7 @@ async function openInfo(ip){IVK=null;ackDev(ip);const d=(S?S.devices:[]).find(x=
  b.innerHTML=head+'<div id="ivrest" class="mu" style="margin-top:12px">Lese Netzwerk-Infos und Ports aus … (kann bis ca. 20 Sek. dauern)</div>';
  $('#iv').style.display='flex';$('#iv').scrollTop=0;
  let router='',log=[];try{router=((await (await fetch('/api/traffic')).json()).router||{}).ip||''}catch(e){}
- try{log=(await (await fetch('/api/log')).json()).log}catch(e){}
+ try{log=(await (await fetch('/api/log?ip='+encodeURIComponent(ip))).json()).log}catch(e){}
  if($('#iv').style.display==='none'||$('#ivh').textContent!=='Geräte-Info '+ip)return;
  $('#ivrest').outerHTML='<div id="ivrest">'+ivNet(d,router)+'<div id="ivscan" class="mu" style="margin-top:12px">Lese Gerät aus …</div>'+ivLog(ip,log)+'</div>';ivBand(ip);
  let sc;try{sc=await (await fetch('/api/scan?ip='+encodeURIComponent(ip))).json()}catch(e){sc={fehler:'Auslesen fehlgeschlagen: '+e}}
@@ -2034,7 +2034,9 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/chart":
                 return self.send(200, json.dumps(chart_data(q.get("range", ["m"])[0], q.get("dev", ["all"])[0])))
             if u.path == "/api/log":
-                return self.send(200, json.dumps({"log": log[::-1]}))
+                lip = q.get("ip", [""])[0]
+                rows = [r for r in log if r[1] == lip] if lip else log
+                return self.send(200, json.dumps({"log": rows[::-1][:None if q.get("all") or lip else 3000]}))
             if u.path == "/api/bands":
                 return self.send(200, json.dumps(bands(q.get("ip", [""])[0], q.get("rng", ["tag"])[0])))
             if u.path == "/api/speedtest":
