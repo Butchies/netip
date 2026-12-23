@@ -636,6 +636,57 @@ def reg_update(hosts):
         save_reg()
     for e in neue:
         add_log(e["ip"], e["name"], "NEU", "Neues Gerät im Netz" + (" (MAC " + e["mac"] + ")" if e["mac"] else ""))
+        threading.Thread(target=erfasse_neu, args=(e["key"], e["ip"]), daemon=True).start()
+
+
+def _kurz(x, n=60):
+    if isinstance(x, dict):
+        x = x.get("name") or x.get("friendly") or x.get("modell") or x.get("model") or next((str(v) for v in x.values() if v), "")
+    return str(x)[:n]
+
+
+def erfasse_neu(key, ip):
+    """Neues Geraet: sofort UPnP/mDNS/NetBIOS/Ports auslesen, im Protokoll vermerken und die Ueberwachung starten
+    (ohne auf eine Bestaetigung zu warten)."""
+    try:
+        r = ga.scan_device(ip)
+    except Exception:
+        r = {}
+    ports = [str(p.get("port")) for p in r.get("ports", []) if isinstance(p, dict)]
+    teile = []
+    if r.get("typ_tipp"):
+        teile.append("Typ: " + ", ".join(map(str, r["typ_tipp"][:3])))
+    if r.get("hersteller"):
+        teile.append("Hersteller: " + _kurz(r["hersteller"]))
+    for k, t in (("upnp", "UPnP"), ("mdns", "mDNS"), ("netbios", "NetBIOS")):
+        v = r.get(k) or []
+        if v:
+            teile.append(t + ": " + ", ".join(_kurz(x) for x in (v if isinstance(v, list) else [v])[:2]))
+    if ports:
+        teile.append("Ports: " + ",".join(ports[:12]))
+    name = ""
+    with LOCK:
+        e = REG["devs"].get(key)
+        if e is not None:
+            e["scan"] = {"zeit": time.time(), "text": " · ".join(teile), "ports": ports,
+                         "typ": r.get("typ_tipp") or [], "hersteller": r.get("hersteller") or ""}
+            auto = r.get("auto_name") or ""
+            if auto and (not e.get("name") or ga.meaningless_host(e["name"])):
+                e["name"] = auto
+            name = e.get("name", "")
+            save_reg()
+    add_log(ip, name, "NEU", "Gerät ausgelesen: " + (" · ".join(teile) or "keine Dienste gefunden"))
+    if cfg.get("auto_ueberwachen", True):
+        with LOCK:
+            neu = not any(d["ip"] == ip for d in cfg["devices"])
+            if neu:
+                cfg["devices"].append({"ip": ip, "name": name[:60]})
+                save_cfg()
+        if neu:
+            try:
+                run_check({"ip": ip, "name": name})      # Protokoll beginnt sofort: EIN/AUS
+            except Exception:
+                pass
 
 
 def neu_list():
@@ -645,7 +696,7 @@ def neu_list():
         rows = sorted(REG["devs"].values(), key=lambda e: -e["first"])
         return [{"key": e["key"], "ip": e["ip"], "mac": e.get("mac", ""), "name": e.get("name", ""),
                  "zeit": fmt(e["first"]), "zuletzt": fmt(e["last"]), "neu": bool(e.get("neu")),
-                 "erst": e["first"] == t0, "ueberwacht": e["ip"] in have} for e in rows]
+                 "erst": e["first"] == t0, "ueberwacht": e["ip"] in have, "info": (e.get("scan") or {}).get("text", "")} for e in rows]
 
 
 def neu_ack(key=None):
@@ -1293,7 +1344,7 @@ async function loadNeu(){try{NL=(await (await fetch('/api/neu')).json()).liste;r
 function renderNeu(){const nn=NL.filter(x=>x.neu).length,c=$('#ncnt');c.hidden=!nn;c.textContent=nn+' neu';
  $('#nflt').innerHTML=[['n','Neu ('+nn+')'],['a','Alle erkannten ('+NL.length+')']].map(x=>`<button class="pv" style="min-height:38px;padding:0 14px;font-size:14px" aria-pressed="${NF===x[0]}" data-act="nf" data-v="${x[0]}">${x[1]}</button>`).join('');
  const rows=NL.filter(x=>NF==='a'||x.neu);
- $('#nlist').innerHTML=rows.map(x=>`<div class="nrow"><span class="nb ${x.neu?'':'old'}">${x.neu?'NEU':'bekannt'}</span><div style="min-width:0"><div class="nm2">${esc(x.name||'(ohne Namen)')}</div><div class="mono mu" style="font-size:12px">${esc(x.ip)}${x.mac?' · '+esc(x.mac):''}</div></div><div class="mu" style="font-size:13px">${x.erst?'beim Erstscan':'entdeckt '+esc(x.zeit)}</div><div class="row" style="gap:6px;justify-content:flex-end">${x.ueberwacht?'<span class="tag2">überwacht</span>':`<button class="btn2" data-act="nwatch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}">Überwachen</button>`}${x.neu?`<button class="btn2" data-act="nack" data-k="${esc(x.key)}">Gesehen</button>`:''}</div></div>`).join('')||'<div class="mu">'+(NF==='n'?'Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.':'Noch nichts erkannt.')+'</div>'}
+ $('#nlist').innerHTML=rows.map(x=>`<div class="nrow"><span class="nb ${x.neu?'':'old'}">${x.neu?'NEU':'bekannt'}</span><div style="min-width:0"><div class="nm2">${esc(x.name||'(ohne Namen)')}</div><div class="mono mu" style="font-size:12px">${esc(x.ip)}${x.mac?' · '+esc(x.mac):''}</div>${x.info?'<div class="mu" style="font-size:12px">'+esc(x.info)+'</div>':''}</div><div class="mu" style="font-size:13px">${x.erst?'beim Erstscan':'entdeckt '+esc(x.zeit)}</div><div class="row" style="gap:6px;justify-content:flex-end">${x.ueberwacht?'<span class="tag2">überwacht</span>':`<button class="btn2" data-act="nwatch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}">Überwachen</button>`}${x.neu?`<button class="btn2" data-act="nack" data-k="${esc(x.key)}">Gesehen</button>`:''}</div></div>`).join('')||'<div class="mu">'+(NF==='n'?'Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.':'Noch nichts erkannt.')+'</div>'}
 
 let FK=null,FV='wlan',FKAT='',FANON=false;
 let IVK=null;async function loadFunk(){try{FK=await (await fetch('/api/funk')).json();renderFunk();if(IVK&&$('#iv').style.display==='flex'){const y=$('#iv').scrollTop;openFunk(IVK,1);$('#iv').scrollTop=y}}catch(e){}}
