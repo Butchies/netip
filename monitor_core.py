@@ -624,6 +624,14 @@ def reg_update(hosts):
             if e is None:
                 e = {"key": key, "ip": h["ip"], "mac": h["mac"], "name": h["name"], "first": now, "last": now,
                      "neu": not erst}
+                fr = REG.get("frueher", {})
+                alt = (fr.get(h["mac"]) if h["mac"] else None) or fr.get(h["ip"])
+                if alt and not erst:
+                    e["wieder"] = {"name": alt.get("name", ""), "zeit": alt.get("zeit", 0)}
+                    if alt.get("name") and (not e["name"] or ga.meaningless_host(e["name"])):
+                        e["name"] = alt["name"]
+                    for k2 in (alt.get("mac"), alt.get("ip")):
+                        fr.pop(k2, None)
                 devs[key] = e
                 if not erst:
                     neue.append(dict(e))
@@ -635,7 +643,11 @@ def reg_update(hosts):
             REG["baseline"], REG["t0"] = True, now
         save_reg()
     for e in neue:
-        add_log(e["ip"], e["name"], "NEU", "Neues Gerät im Netz" + (" (MAC " + e["mac"] + ")" if e["mac"] else ""))
+        if e.get("wieder"):
+            add_log(e["ip"], e["name"], "NEU", "Wieder aufgetaucht: war schon mal vorhanden (gelöscht am " + fmt(e["wieder"]["zeit"]) + ")"
+                    + (" (MAC " + e["mac"] + ")" if e["mac"] else ""))
+        else:
+            add_log(e["ip"], e["name"], "NEU", "Neues Gerät im Netz" + (" (MAC " + e["mac"] + ")" if e["mac"] else ""))
         threading.Thread(target=erfasse_neu, args=(e["key"], e["ip"]), daemon=True).start()
 
 
@@ -676,7 +688,9 @@ def erfasse_neu(key, ip):
             name = e.get("name", "")
             save_reg()
     add_log(ip, name, "NEU", "Gerät ausgelesen: " + (" · ".join(teile) or "keine Dienste gefunden"))
-    if cfg.get("auto_ueberwachen", True):
+    with LOCK:
+        wieder = bool((REG["devs"].get(key) or {}).get("wieder"))
+    if cfg.get("auto_ueberwachen", True) and not wieder:
         with LOCK:
             neu = not any(d["ip"] == ip for d in cfg["devices"])
             if neu:
@@ -696,7 +710,8 @@ def neu_list():
         rows = sorted(REG["devs"].values(), key=lambda e: -e["first"])
         return [{"key": e["key"], "ip": e["ip"], "mac": e.get("mac", ""), "name": e.get("name", ""),
                  "zeit": fmt(e["first"]), "zuletzt": fmt(e["last"]), "neu": bool(e.get("neu")),
-                 "erst": e["first"] == t0, "ueberwacht": e["ip"] in have, "info": (e.get("scan") or {}).get("text", "")} for e in rows]
+                 "erst": e["first"] == t0, "ueberwacht": e["ip"] in have, "info": (e.get("scan") or {}).get("text", ""),
+                 "wieder": ("war schon mal da, gelöscht am " + fmt(e["wieder"]["zeit"])) if e.get("wieder") else ""} for e in rows]
 
 
 def neu_ack(key=None):
@@ -1344,7 +1359,7 @@ async function loadNeu(){try{NL=(await (await fetch('/api/neu')).json()).liste;r
 function renderNeu(){const nn=NL.filter(x=>x.neu).length,c=$('#ncnt');c.hidden=!nn;c.textContent=nn+' neu';
  $('#nflt').innerHTML=[['n','Neu ('+nn+')'],['a','Alle erkannten ('+NL.length+')']].map(x=>`<button class="pv" style="min-height:38px;padding:0 14px;font-size:14px" aria-pressed="${NF===x[0]}" data-act="nf" data-v="${x[0]}">${x[1]}</button>`).join('');
  const rows=NL.filter(x=>NF==='a'||x.neu);
- $('#nlist').innerHTML=rows.map(x=>`<div class="nrow"><span class="nb ${x.neu?'':'old'}">${x.neu?'NEU':'bekannt'}</span><div style="min-width:0"><div class="nm2">${esc(x.name||'(ohne Namen)')}</div><div class="mono mu" style="font-size:12px">${esc(x.ip)}${x.mac?' · '+esc(x.mac):''}</div>${x.info?'<div class="mu" style="font-size:12px">'+esc(x.info)+'</div>':''}</div><div class="mu" style="font-size:13px">${x.erst?'beim Erstscan':'entdeckt '+esc(x.zeit)}</div><div class="row" style="gap:6px;justify-content:flex-end">${x.ueberwacht?'<span class="tag2">überwacht</span>':`<button class="btn2" data-act="nwatch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}">Überwachen</button>`}${x.neu?`<button class="btn2" data-act="nack" data-k="${esc(x.key)}">Gesehen</button>`:''}</div></div>`).join('')||'<div class="mu">'+(NF==='n'?'Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.':'Noch nichts erkannt.')+'</div>'}
+ $('#nlist').innerHTML=rows.map(x=>`<div class="nrow"><span class="nb ${x.neu?'':'old'}" ${x.wieder?'style="background:#7a5cff;color:#fff"':''}>${x.neu?(x.wieder?'WIEDER DA':'NEU'):'bekannt'}</span><div style="min-width:0"><div class="nm2">${esc(x.name||'(ohne Namen)')}</div><div class="mono mu" style="font-size:12px">${esc(x.ip)}${x.mac?' · '+esc(x.mac):''}</div>${x.wieder?'<div style="font-size:12px;color:#7a5cff;font-weight:600">'+esc(x.wieder)+'</div>':''}${x.info?'<div class="mu" style="font-size:12px">'+esc(x.info)+'</div>':''}</div><div class="mu" style="font-size:13px">${x.erst?'beim Erstscan':'entdeckt '+esc(x.zeit)}</div><div class="row" style="gap:6px;justify-content:flex-end">${x.ueberwacht?'<span class="tag2">überwacht</span>':`<button class="btn2" data-act="nwatch" data-ip="${esc(x.ip)}" data-name="${esc(x.name)}">Überwachen</button>`}${x.neu?`<button class="btn2" data-act="nack" data-k="${esc(x.key)}">Gesehen</button>`:''}</div></div>`).join('')||'<div class="mu">'+(NF==='n'?'Keine neuen Geräte. Sobald ein neues Gerät ins Netz kommt, erscheint es hier.':'Noch nichts erkannt.')+'</div>'}
 
 let FK=null,FV='wlan',FKAT='',FANON=false;
 let IVK=null;async function loadFunk(){try{FK=await (await fetch('/api/funk')).json();renderFunk();if(IVK&&$('#iv').style.display==='flex'){const y=$('#iv').scrollTop;openFunk(IVK,1);$('#iv').scrollTop=y}}catch(e){}}
@@ -2067,9 +2082,20 @@ class H(BaseHTTPRequestHandler):
                     add_device(b.get("ip", ""), b.get("name", ""))
             elif u.path == "/api/remove":
                 with LOCK:
-                    cfg["devices"] = [d for d in cfg["devices"] if d["ip"] != b.get("ip")]
-                    state.pop(b.get("ip"), None)
+                    rip = b.get("ip")
+                    gone = next((d for d in cfg["devices"] if d["ip"] == rip), None)
+                    cfg["devices"] = [d for d in cfg["devices"] if d["ip"] != rip]
+                    state.pop(rip, None)
                     save_cfg()
+                    if gone is not None:        # merken: taucht es wieder auf, ist es "schon mal vorhanden gewesen"
+                        reg = next((x for x in REG["devs"].values() if x.get("ip") == rip), {})
+                        mac = reg.get("mac", "")
+                        info = {"ip": rip, "mac": mac, "name": gone.get("name") or reg.get("name", ""), "zeit": time.time()}
+                        fr = REG.setdefault("frueher", {})
+                        fr[rip] = info
+                        if mac:
+                            fr[mac] = info
+                        save_reg()
             elif u.path == "/api/wol":
                 wol_action(b)
             elif u.path == "/api/wohnung":                   # Grundriss + Markierungen speichern
