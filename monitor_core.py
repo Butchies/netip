@@ -50,7 +50,7 @@ DEFAULT_NTFY = {"server": "https://ntfy.sh", "topic": ""}
 def settings():
     pr = {k: {**v, **(cfg.get("prio", {}).get(k, {}) if isinstance(cfg.get("prio"), dict) else {})} for k, v in DEFAULT_PRIO.items()}
     return {"interval": cfg["interval"], "fails": cfg["fails"], "router": cfg.get("router", ""),
-            "discover": int(cfg.get("discover", 300)), "prio": pr,
+            "discover": int(cfg.get("discover", 300)), "auto_erfassen": bool(cfg.get("auto_erfassen", True)), "prio": pr,
             "sound": {**DEFAULT_SOUND, **(cfg.get("sound") or {})},
             "ntfy": {**DEFAULT_NTFY, **(cfg.get("ntfy") or {})}, "version": VERSION, "host": socket.gethostname()}
 
@@ -660,6 +660,8 @@ def _kurz(x, n=60):
 def erfasse_neu(key, ip):
     """Neues Geraet: sofort UPnP/mDNS/NetBIOS/Ports auslesen, im Protokoll vermerken und die Ueberwachung starten
     (ohne auf eine Bestaetigung zu warten)."""
+    if not cfg.get("auto_erfassen", True):
+        return
     try:
         r = ga.scan_device(ip)
     except Exception:
@@ -690,7 +692,7 @@ def erfasse_neu(key, ip):
     add_log(ip, name, "NEU", "Gerät ausgelesen: " + (" · ".join(teile) or "keine Dienste gefunden"))
     with LOCK:
         wieder = bool((REG["devs"].get(key) or {}).get("wieder"))
-    if cfg.get("auto_ueberwachen", True) and not wieder:
+    if not wieder:
         with LOCK:
             neu = not any(d["ip"] == ip for d in cfg["devices"])
             if neu:
@@ -1506,6 +1508,7 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
   h+='</div><div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:12px">';
   h+='<label style="display:flex;flex-direction:column;gap:4px;font-size:12px">ntfy-Thema<input id="s_topic" value="'+SET.ntfy.topic.replace(/"/g,'')+'" style="padding:8px;border:1px solid #DCE6F7;border-radius:10px;width:200px"></label>';
   h+='<label style="display:flex;flex-direction:column;gap:4px;font-size:12px">ntfy-Server<input id="s_nserver" value="'+SET.ntfy.server.replace(/"/g,'')+'" style="padding:8px;border:1px solid #DCE6F7;border-radius:10px;width:200px"></label>';
+  h+='<label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;margin-top:12px;flex-basis:100%"><input type="checkbox" id="s_auto" style="width:22px;height:22px;margin-top:1px"'+(SET.auto_erfassen?' checked':'')+'><span>Neue Geräte, die sich im Router einwählen (WLAN/LAN), sofort auslesen und überwachen. Bluetooth zählt nicht.</span></label>';
   h+='<button class="btn2" id="s_save" type="button">Speichern</button><button class="btn2" id="s_test" type="button">Testmeldung</button></div>';
   h+='<h2 style="margin:18px 0 8px;font-size:15px">Priorität je Gerät</h2>';
   st.devices.forEach(function(d){
@@ -1518,6 +1521,7 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
   document.getElementById('s_save').onclick=async function(){
    var o={router:document.getElementById('s_router').value.trim(),ntfy:{topic:document.getElementById('s_topic').value.trim(),server:document.getElementById('s_nserver').value.trim()||'https://ntfy.sh'}};
    ['interval','fails','discover'].forEach(function(k){var v=parseInt(document.getElementById('s_'+k).value,10);if(v)o[k]=v});
+   o.auto_erfassen=document.getElementById('s_auto').checked;
    if(await pj('/api/settings',o))alert('Gespeichert')};
   document.getElementById('s_test').onclick=function(){pj('/api/pushtest',{})};
   b.querySelectorAll('select').forEach(function(sel){sel.onchange=function(){var o={ip:sel.dataset.ip};o[sel.dataset.k]=sel.value;pj('/api/device',o)}});
@@ -2152,6 +2156,8 @@ class H(BaseHTTPRequestHandler):
                         cfg["interval"] = max(3, min(3600, int(b["interval"])))
                     if "fails" in b:
                         cfg["fails"] = max(1, min(10, int(b["fails"])))
+                    if "auto_erfassen" in b:
+                        cfg["auto_erfassen"] = bool(b["auto_erfassen"])
                     if "discover" in b:
                         cfg["discover"] = max(60, min(86400, int(b["discover"])))
                     if "router" in b:
