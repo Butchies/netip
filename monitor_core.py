@@ -180,6 +180,8 @@ def add_log(ip, name, event, note=""):
         wer = (name or "(ohne Namen)") + " (" + ip + ")"
         if al["meldung"] and (event != "EIN" or note.startswith("war aus")):
             titel = {"AUS": "Gerät offline", "EIN": "Gerät wieder online", "NEU": "Neues Gerät im Netz"}[event]
+            if note.startswith("Wieder aufgetaucht"):
+                titel = "Gerät wieder neu da (war schon mal vorhanden)"
             threading.Thread(target=push_event, daemon=True, args=(
                 titel, wer, al["prio"], {"AUS": "red_circle", "EIN": "green_circle", "NEU": "new"}[event])).start()
     log.append(row)
@@ -1877,7 +1879,7 @@ function render(){if(!S)return;const D=S.devices.slice().sort((a,b)=>{const r=x=
  l.innerHTML=D.length?D.map(d=>{const on=d.status==='EIN',off=d.status==='AUS';
   return `<button class="row" data-ip="${esc(d.ip)}" aria-label="${esc((d.name||d.auto||'Unbenannt')+', '+d.ip+', '+(on?'online':off?'offline':'wird geprüft')+(d.blink?', neu, zum Bestätigen antippen':''))}"><span class="chip ${on?'on':off?'off':''} ${d.blink?'blink':''}">${on?'EIN':off?'AUS':'…'}</span><span style="flex:1;min-width:0"><div class="nm">${esc(d.name||d.auto||'Unbenannt')}</div><div class="ip">${esc(d.ip)}</div></span><span class="when">${esc(sub(d))}</span></button>`}).join(''):'<div class="sub" style="padding:20px">Noch keine Geräte. Im Menü unter „Geräte“ eintragen.</div>'}
 function renderInfo(){const nn=NL.filter(x=>x.neu),f=$('#foot');
- if(nn.length){const n=nn[0];f.innerHTML=`<div class="info neu"><a href="/?app=1#newcard" style="flex:1;min-width:0;text-decoration:none;color:inherit"><b>${nn.length===1?'1 neues Gerät gefunden':nn.length+' neue Geräte gefunden'}</b><small>${esc(n.name||n.ip)}${nn.length>1?' und '+(nn.length-1)+' weitere':''} · ${esc(n.zeit)}</small></a><button id="seen">Gesehen</button></div>`;
+ if(nn.length){const n=nn[0];f.innerHTML=`<div class="info neu"><a href="/?app=1#newcard" style="flex:1;min-width:0;text-decoration:none;color:inherit"><b>${nn.length===1?(n.wieder?'Gerät wieder neu da':'1 neues Gerät gefunden'):nn.length+' neue Geräte gefunden'}</b><small>${esc(n.name||n.ip)}${nn.length===1&&n.wieder?' · war schon mal vorhanden':''}${nn.length>1?' und '+(nn.length-1)+' weitere':''} · ${esc(n.zeit)}</small></a><button id="seen">Gesehen</button></div>`;
   $('#seen').onclick=async()=>{await fetch('/api/neu/ack',{method:'POST',body:JSON.stringify({all:true})});NL.forEach(x=>x.neu=false);renderInfo()}}
  else f.innerHTML=`<div class="info none"><span class="tick"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><div><b>Keine neuen Geräte gefunden</b><small>Suche automatisch alle ${DISC>=60?Math.round(DISC/60)+' Min.':DISC+' Sek.'}</small></div></div>`}
 const IC={home:'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',dev:'M3 5h18v11H3zM8 20h8M12 16v4',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',wifi:'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',bars:'M5 20V10M12 20V4M19 20v-7',set:'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4'};
