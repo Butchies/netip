@@ -103,9 +103,19 @@ def lhm_start():
         LHM["fehler"] = "nur unter Windows"
         return
     flag = os.path.join(DATA, "lhm_start.flag")
-    if os.path.exists(flag):
-        LHM["fehler"] = "Der Sensor-Treiber hat beim letzten Start das Programm beendet und ist abgeschaltet. Zum erneuten Versuch die Datei lhm_start.flag in C:\\ProgramData\\PC-Steuerung löschen."
-        plog("Sensoren abgeschaltet: " + LHM["fehler"])
+    stufe = int(cfg.get("lhm_stufe", 0))
+    if os.path.exists(flag):          # beim letzten Start ist das Programm beim Laden der Sensoren abgestuerzt: abgespeckt weiter
+        stufe += 1
+        cfg["lhm_stufe"] = stufe
+        try:
+            save_cfg()
+            os.remove(flag)
+        except OSError:
+            pass
+        plog("Absturz beim Laden der Sensoren erkannt, naechste Stufe: %d" % stufe)
+    if stufe >= 2:
+        LHM["fehler"] = "Der Sensor-Treiber hat das Programm zweimal beendet und ist abgeschaltet. Zum erneuten Versuch in C:\\ProgramData\\PC-Steuerung\\config.json den Eintrag lhm_stufe auf 0 setzen."
+        plog("Sensoren abgeschaltet")
         return
     try:
         with open(flag, "w") as f:
@@ -127,7 +137,8 @@ def lhm_start():
         clr.AddReference(os.path.join(d, "LibreHardwareMonitorLib.dll"))
         from LibreHardwareMonitor.Hardware import Computer
         c = Computer()
-        for a in ("IsCpuEnabled", "IsGpuEnabled", "IsMotherboardEnabled", "IsControllerEnabled", "IsStorageEnabled", "IsMemoryEnabled"):
+        for a in (("IsCpuEnabled", "IsGpuEnabled", "IsMotherboardEnabled") if stufe >= 1 else
+                  ("IsCpuEnabled", "IsGpuEnabled", "IsMotherboardEnabled", "IsControllerEnabled", "IsStorageEnabled", "IsMemoryEnabled")):
             try:
                 setattr(c, a, True)
             except Exception:
@@ -152,6 +163,26 @@ def _walk(hw):
         yield from _walk(s)
 
 
+MARK = os.path.join(DATA, "lhm_aktuell.txt")
+RUNDEN = [0]
+
+
+def crash_pruefen():
+    """Beim Start: blieb vom letzten Mal eine Markierung stehen, ist genau dieses Bauteil abgestuerzt -> kuenftig ueberspringen."""
+    try:
+        with open(MARK, encoding="utf-8") as f:
+            name = f.read().strip()
+        os.remove(MARK)
+    except OSError:
+        return
+    if name:
+        cfg.setdefault("lhm_skip", [])
+        if name not in cfg["lhm_skip"]:
+            cfg["lhm_skip"].append(name)
+            save_cfg()
+        plog("Bauteil hat das Programm beendet und wird uebersprungen: " + name)
+
+
 def lhm_lesen():
     """-> dict mit temps, luefter, steuerungen (jeweils Listen)"""
     out = {"temps": [], "luefter": [], "steuer": [], "last": [], "takt": [], "strom": []}
@@ -161,11 +192,27 @@ def lhm_lesen():
     ctl = {}
     for top in c.Hardware:
         for hw in _walk(top):
+            typ_hw = str(hw.HardwareType)
+            key = "%s | %s" % (typ_hw, hw.Name)
+            if key in cfg.get("lhm_skip", []):
+                continue
+            if RUNDEN[0] < 3:
+                try:
+                    with open(MARK, "w", encoding="utf-8") as mf:
+                        mf.write(key)
+                except OSError:
+                    pass
+                if RUNDEN[0] == 0:
+                    plog("Lese " + key)
             try:
                 hw.Update()
             except Exception:
                 continue
-            typ_hw = str(hw.HardwareType)
+            if RUNDEN[0] < 3:
+                try:
+                    os.remove(MARK)
+                except OSError:
+                    pass
             for s in hw.Sensors:
                 try:
                     st = str(s.SensorType)
@@ -191,6 +238,7 @@ def lhm_lesen():
                 except Exception:
                     continue
     LHM["controls"] = ctl
+    RUNDEN[0] += 1
     return out
 
 
@@ -676,7 +724,7 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/status":
                 s = dict(STATUS)
                 s["warnungen"] = list(WARN.values())
-                return self.send(200, json.dumps(s))
+                return self.send(200, json.dumps(s, default=str))
             if p == "/api/verlauf":
                 return self.send(200, json.dumps({"punkte": HIST[-360:]}))
         if p == "/api/aufloesung":
@@ -783,6 +831,7 @@ def lokale_ip():
 
 def main():
     load_cfg()
+    crash_pruefen()
     if "--code" in sys.argv:
         t = "Diese Angaben trägst du in IP Monitor ein (Menü → PC Steuerung → PC hinzufügen):\n\nIP-Adresse: %s\nAnschluss (Port): %d\nZugangscode: %s\n\nDer Code steht auch in:\n%s" % (
             lokale_ip(), cfg["port"], cfg["token"], CFG_PATH)
