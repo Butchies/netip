@@ -4324,14 +4324,16 @@ class App(ctk.CTk):
             self.web_fail = True
             return False
         self.web_t0 = time.time()
-        self.after(7000, self.web_check)
+        self.after(3500, self.web_check)
         return True
 
     def web_check(self):
         p = self.web
         if p is not None and p.poll() not in (None, 0) and time.time() - self.web_t0 < 30:
+            code = p.returncode
             self.web_fail, self.web = True, None
-            self.toast("Neue Ansicht startet nicht (Edge WebView2 fehlt?). Klassische Ansicht wird genommen.", True)
+            self.toast({3: "Der Server ist noch alt und kennt die neue Ansicht nicht. Einstellungen → „Server aktualisieren“, danach Programm neu starten. Bis dahin: klassische Ansicht.",
+                        4: "Server nicht erreichbar. Klassische Ansicht wird genommen."}.get(code, "Neue Ansicht startet nicht (Edge WebView2 fehlt?). Klassische Ansicht wird genommen."), True)
             self.deiconify()
             self.lift()
 
@@ -4515,6 +4517,13 @@ def web_main():
     base = os.environ.get("IPM_WEB_URL", "").rstrip("/")
     tok = os.environ.get("IPM_WEB_TOKEN", "")
     url = base + "/desktop?t=" + urllib.parse.quote(tok)
+    try:                                                             # kennt der Server die neue Seite ueberhaupt?
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=8) as r:
+            seite = r.read()
+    except Exception:
+        sys.exit(4)                                                  # Server nicht erreichbar
+    if b'id="v-home"' not in seite:
+        sys.exit(3)                                                  # alter Server ohne neue Seite
     webview.create_window("IP Monitor", url, width=1000, height=640, min_size=(700, 460), background_color="#FBF6EE")
     speicher = os.path.join(DATA_DIR, "webview")
     os.makedirs(speicher, exist_ok=True)
