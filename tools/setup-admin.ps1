@@ -1,5 +1,5 @@
 # Laeuft mit Administrator-Rechten (vom Installer gestartet, mit Windows-Bestaetigung)
-param([string]$Ordner, [int]$Vdd = 0, [int]$Pcs = 0, [string]$Benutzer = "")
+param([string]$Ordner, [int]$Vdd = 0, [int]$Monitore = 2, [int]$Pcs = 0, [string]$Benutzer = "")
 $ErrorActionPreference = 'Continue'
 $log = Join-Path $env:ProgramData 'IP-Monitor-Installation.log'
 function L($t) { Add-Content $log ((Get-Date -f 'dd.MM.yyyy HH:mm:ss') + '  ' + $t) }
@@ -9,7 +9,8 @@ if ($Vdd -eq 1) {
   L 'Virtual Display Driver wird installiert'
   winget install --id=VirtualDrivers.Virtual-Display-Driver -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | ForEach-Object { L $_ }
   Start-Sleep -Seconds 5
-  & (Join-Path $Ordner 'vdd-monitore.ps1') -Anzahl 2
+  Set-Content (Join-Path $Ordner 'vdd-anzahl.txt') $Monitore
+  & (Join-Path $Ordner 'vdd-monitore.ps1') -Anzahl $Monitore -Neustart
   $skript = Join-Path $Ordner 'monitor-auto.ps1'
   $aktion = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $skript + '"')
   $rechte = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest

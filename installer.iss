@@ -39,6 +39,8 @@ Name: "pcsteuerung"; Description: "PC Steuerung (Temperaturen, Lüfter, Fernbefe
 Name: "desktopicon"; Description: "Verknüpfungen auf dem Desktop erstellen (IP Monitor und PC Steuerung)"; Flags: unchecked
 Name: "autostart"; Description: "IP Monitor mit Windows starten (Überwachung läuft im Hintergrund)"; Flags: unchecked
 Name: "vdd"; Description: "Virtuellen Bildschirm installieren (für einen PC ohne Monitor, richtige Auflösung). Lädt den Treiber 'Virtual Display Driver' per winget. Eine Automatik nimmt den echten Monitor, sobald einer da ist. Braucht Internet und eine Admin-Bestätigung"; GroupDescription: "Optional:"; Flags: unchecked
+Name: "vdd2"; Description: "Virtueller Bildschirm: 2 Monitore (nur mit dem Haken oben)"; GroupDescription: "Anzahl virtueller Bildschirme:"; Flags: exclusive
+Name: "vdd1"; Description: "Virtueller Bildschirm: 1 Monitor (nur mit dem Haken oben)"; GroupDescription: "Anzahl virtueller Bildschirme:"; Flags: exclusive unchecked
 
 [Files]
 Source: "tools\monitor-auto.ps1"; DestDir: "{app}"; Flags: ignoreversion; Tasks: vdd
@@ -82,15 +84,16 @@ begin
 end;
 
 procedure AdminSchritt();
-var R, V, P: Integer;
+var R, V, P, M: Integer;
 begin
-  V := 0; P := 0;
+  V := 0; P := 0; M := 2;
+  if WizardIsTaskSelected('vdd1') then M := 1;
   if WizardIsTaskSelected('vdd') and WingetVorhanden() then V := 1;
   if WizardIsComponentSelected('pcsteuerung') then P := 1;
   if (V = 0) and (P = 0) then Exit;
   WizardForm.StatusLabel.Caption := 'Einrichtung mit Administrator-Rechten (bitte Windows-Abfrage bestätigen) ...';
   ShellExec('runas', ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-admin.ps1') + '" -Ordner "' + ExpandConstant('{app}') + '" -Vdd ' + IntToStr(V) + ' -Pcs ' + IntToStr(P) + ' -Benutzer "' + GetUserNameString() + '"',
+    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-admin.ps1') + '" -Ordner "' + ExpandConstant('{app}') + '" -Vdd ' + IntToStr(V) + ' -Monitore ' + IntToStr(M) + ' -Pcs ' + IntToStr(P) + ' -Benutzer "' + GetUserNameString() + '"',
     '', SW_HIDE, ewWaitUntilTerminated, R);
 end;
 

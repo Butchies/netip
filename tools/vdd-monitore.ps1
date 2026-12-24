@@ -1,6 +1,6 @@
 # IP Monitor - virtuelle Bildschirme: Anzahl (Standard 2) und leichte Modi (nur 60 Hz, bis 1920x1080) fuer fluessiges Chrome Remote Desktop
 # Schreibt C:\VirtualDisplayDriver\vdd_settings.xml und startet den Treiber neu, wenn sich etwas geaendert hat.
-param([int]$Anzahl = 2)
+param([int]$Anzahl = 2, [switch]$Neustart)
 $ErrorActionPreference = 'SilentlyContinue'
 $datei = 'C:\VirtualDisplayDriver\vdd_settings.xml'
 $log = Join-Path $env:ProgramData 'IP-Monitor-Bildschirm.log'
@@ -45,13 +45,26 @@ if ($ist -ne $soll) {
   $geaendert = $true
 }
 
-if (-not $geaendert) { exit 0 }
-if (-not (Test-Path ($datei + '.bak'))) { Copy-Item $datei ($datei + '.bak') -Force }
-$xml.Save($datei)
+if (-not $geaendert -and -not $Neustart) { exit 0 }
+if ($geaendert) {
+  if (-not (Test-Path ($datei + '.bak'))) { Copy-Item $datei ($datei + '.bak') -Force }
+  $xml.Save($datei)
+}
 Add-Content $log ((Get-Date -f 'dd.MM.yyyy HH:mm:ss') + '  Virtuelle Bildschirme: ' + $Anzahl + ' (60 Hz, max. 1080p)')
-$virt = @(Get-PnpDevice -Class Display | Where-Object { $_.Status -eq 'OK' -and ($_.FriendlyName -match 'Virtual Display|IddSample|MTT' -or $_.InstanceId -match 'ROOT\\DISPLAY|MTTVDD') })
+function Virtuelle { @(Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -match 'Virtual Display|IddSample|MTT' -or $_.InstanceId -match 'ROOT\\DISPLAY|MTTVDD' }) }
+function Zaehle { @(Get-PnpDevice -Class Monitor -PresentOnly | Where-Object { $_.Status -eq 'OK' -and (($_.InstanceId + ' ' + $_.FriendlyName + ' ' + ($_.HardwareID -join ' ')) -match 'MTT|Virtual|IDD|VDD') }).Count }
+$virt = @(Virtuelle | Where-Object { $_.Status -eq 'OK' })
+if ($virt.Count -eq 0) { exit 0 }      # Treiber ist aus (echter Monitor da): gilt beim naechsten Einschalten
 foreach ($v in $virt) {
   Disable-PnpDevice -InstanceId $v.InstanceId -Confirm:$false
-  Start-Sleep -Seconds 2
+  Start-Sleep -Seconds 3
   Enable-PnpDevice -InstanceId $v.InstanceId -Confirm:$false
 }
+Start-Sleep -Seconds 6
+$n = Zaehle
+if ($n -lt $Anzahl) {       # zweiter Versuch: Geraet hart neu starten
+  foreach ($v in (Virtuelle)) { pnputil /restart-device "$($v.InstanceId)" | Out-Null }
+  Start-Sleep -Seconds 8
+  $n = Zaehle
+}
+Add-Content $log ((Get-Date -f 'dd.MM.yyyy HH:mm:ss') + '  Virtuelle Monitore erkannt: ' + $n + ' von ' + $Anzahl)
