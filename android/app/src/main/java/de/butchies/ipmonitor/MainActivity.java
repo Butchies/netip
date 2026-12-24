@@ -557,7 +557,7 @@ public class MainActivity extends Activity {
                 if (cd != null) h.put("Content-Disposition", cd);
                 return new WebResourceResponse(ct.split(";")[0], "utf-8", st, st < 400 ? "OK" : "Error", h, in == null ? new ByteArrayInputStream(new byte[0]) : in);
             }
-            String f = p.equals("/") ? "index.html" : p.equals("/m") ? "m.html" : p.equals("/wohnung") ? "wohnung.html" : p.equals("/wecken") ? "wecken.html" : p.equals("/icon.png") ? "icon.png" : null;
+            String f = p.equals("/") ? "index.html" : p.equals("/m") ? "m.html" : p.equals("/wohnung") ? "wohnung.html" : p.equals("/wecken") ? "wecken.html" : p.equals("/pcsteuerung") ? "pcsteuerung.html" : p.equals("/icon.png") ? "icon.png" : null;
             if (f == null) return text(404, "Not Found", "text/plain", new byte[0]);
             if (f.endsWith(".html")) {
                 byte[] page = freshPage(f, p);
@@ -575,7 +575,7 @@ public class MainActivity extends Activity {
     /** Die Seiten kommen immer in der neuesten Fassung vom Server (damit die App nach Server-Updates nicht veraltet);
      *  ohne Verbindung die zuletzt geladene Fassung, sonst die in der App eingebaute. */
     private byte[] freshPage(String f, String path) {
-        String marker = f.equals("index.html") ? "id=\"setbtn\"" : f.equals("m.html") ? "id=\"mbtn\"" : f.equals("wecken.html") ? "id=\"nm\"" : "id=\"sv\"";
+        String marker = f.equals("index.html") ? "id=\"setbtn\"" : f.equals("m.html") ? "id=\"mbtn\"" : f.equals("wecken.html") ? "id=\"nm\"" : f.equals("pcsteuerung.html") ? "id=\"swsave\"" : "id=\"sv\"";
         java.io.File cache = new java.io.File(getFilesDir(), "page_" + f);
         try {
             if (!baseUrl.isEmpty()) {

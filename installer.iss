@@ -17,6 +17,7 @@ OutputBaseFilename=IP-Monitor-Setup
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\IP-Monitor.exe
 Compression=lzma2
+
 SolidCompression=yes
 DisableProgramGroupPage=yes
 CloseApplications=force
@@ -25,6 +26,15 @@ RestartApplications=no
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
+[Types]
+Name: "full"; Description: "Alles installieren (IP Monitor und PC Steuerung)"
+Name: "compact"; Description: "Nur IP Monitor"
+Name: "custom"; Description: "Auswahl selbst treffen"; Flags: iscustom
+
+[Components]
+Name: "ipmonitor"; Description: "IP Monitor (Geräte im Netz überwachen)"; Types: full custom compact; Flags: fixed
+Name: "pcsteuerung"; Description: "PC Steuerung (Temperaturen, Lüfter, Fernbefehle, Warnungen) – läuft unsichtbar im Hintergrund"; Types: full custom
+
 [Tasks]
 Name: "desktopicon"; Description: "Verknüpfung auf dem Desktop erstellen"; Flags: unchecked
 Name: "autostart"; Description: "IP Monitor mit Windows starten (Überwachung läuft im Hintergrund)"; Flags: unchecked
@@ -32,18 +42,21 @@ Name: "vdd"; Description: "Virtuellen Bildschirm installieren (für einen PC ohn
 
 [Files]
 Source: "tools\monitor-auto.ps1"; DestDir: "{app}"; Flags: ignoreversion; Tasks: vdd
-Source: "tools\vdd-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion; Tasks: vdd
-Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "tools\setup-admin.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\PC-Steuerung.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: pcsteuerung
+Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: ipmonitor
 
 [Icons]
 Name: "{autoprograms}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"
 Name: "{autoprograms}\IP Monitor Mini"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--mini"
+Name: "{autoprograms}\PC Steuerung Zugangscode"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--code"; Components: pcsteuerung
+Name: "{autoprograms}\PC Steuerung Einstellungen (Programme, Datei)"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--config"; Components: pcsteuerung
 Name: "{autoprograms}\IP Monitor deinstallieren"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Tasks: desktopicon
 Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--tray"; Tasks: autostart
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Start-Process -FilePath powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File ''{app}\vdd-setup.ps1'' -Ordner ''{app}''' -Verb RunAs -Wait"""; StatusMsg: "Virtueller Bildschirm und Automatik werden eingerichtet (Admin-Bestätigung beachten) ..."; Tasks: vdd; Check: WingetVorhanden; Flags: runhidden waituntilterminated
+Filename: "{app}\PC-Steuerung.exe"; Parameters: "--code"; Description: "Zugangscode der PC Steuerung jetzt anzeigen (für IP Monitor)"; Flags: nowait postinstall skipifsilent; Components: pcsteuerung
 Filename: "{app}\IP-Monitor.exe"; Description: "IP Monitor jetzt starten"; Flags: nowait postinstall skipifsilent
 
 [Code]
@@ -65,9 +78,23 @@ begin
   Result := True;
 end;
 
+procedure AdminSchritt();
+var R, V, P: Integer;
+begin
+  V := 0; P := 0;
+  if WizardIsTaskSelected('vdd') and WingetVorhanden() then V := 1;
+  if WizardIsComponentSelected('pcsteuerung') then P := 1;
+  if (V = 0) and (P = 0) then Exit;
+  WizardForm.StatusLabel.Caption := 'Einrichtung mit Administrator-Rechten (bitte Windows-Abfrage bestätigen) ...';
+  ShellExec('runas', ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-admin.ps1') + '" -Ordner "' + ExpandConstant('{app}') + '" -Vdd ' + IntToStr(V) + ' -Pcs ' + IntToStr(P) + ' -Benutzer "' + GetUserNameString() + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, R);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then BeendeProgramm();
+  if CurStep = ssPostInstall then AdminSchritt();
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('vdd') and (not WingetVorhanden()) then
     MsgBox('Der virtuelle Bildschirm konnte nicht installiert werden: "winget" fehlt auf diesem PC (App-Installer aus dem Microsoft Store). Du kannst den Treiber später selbst installieren: winget install --id=VirtualDrivers.Virtual-Display-Driver -e', mbInformation, MB_OK);
 end;

@@ -1,0 +1,666 @@
+# -*- coding: utf-8 -*-
+"""PC Steuerung – zweites Programm neben IP Monitor.
+Laeuft unsichtbar im Hintergrund (am besten als Administrator) und bietet im Heimnetz eine kleine,
+mit Zugangscode geschuetzte Schnittstelle: Monitoring (Temperaturen, Auslastung, Luefter, Datentraeger),
+Luefterkurven, Fernbefehle (Herunterfahren, Neustart, Ruhezustand, Sperren, Bildschirm aus, Lautstaerke,
+Programme starten/beenden) und Warnungen. Bedient wird sie ueber IP Monitor (Seite "PC Steuerung")."""
+import atexit
+import hmac
+import json
+import os
+import platform
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import psutil
+
+VERSION = "2.0"
+PORT = 8767
+NT = os.name == "nt"
+DATA = os.path.join(os.environ.get("ProgramData", os.path.expanduser("~")), "PC-Steuerung") if NT \
+    else os.path.join(os.path.expanduser("~"), ".pc-steuerung")
+CFG_PATH = os.path.join(DATA, "config.json")
+LOCK = threading.RLock()
+STOP = threading.Event()
+
+DEFAULT = {
+    "token": "",
+    "port": PORT,
+    "name": "",
+    "programme": [],          # [{"name": "...", "pfad": "C:\\...\\x.exe", "args": ""}]  nur lokal in der Datei pflegen
+    "schwellen": {"cpu_temp": 85, "gpu_temp": 85, "platte_frei_prozent": 8, "ram_prozent": 95, "notfall_temp": 92},
+    "luefter": {},            # steuer-id -> {"modus": "auto|fest|kurve", "fest": 50, "quelle": "cpu|gpu|max", "kurve": [[40,30],[60,50],[80,100]]}
+}
+cfg = {}
+STATUS = {}
+HIST = []                      # Verlauf, alle 10 s ein Punkt, 6 Stunden
+WARN = {}                      # key -> {"text","seit"}
+LHM = {"ok": False, "fehler": "", "computer": None, "controls": {}}
+
+
+# ---------------------------------------------------------------- Einstellungen
+def load_cfg():
+    global cfg
+    try:
+        os.makedirs(DATA, exist_ok=True)
+    except OSError:
+        pass
+    c = {}
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f:
+            c = json.load(f)
+    except Exception:
+        pass
+    out = json.loads(json.dumps(DEFAULT))
+    for k, v in c.items():
+        if isinstance(out.get(k), dict) and isinstance(v, dict):
+            out[k].update(v)
+        else:
+            out[k] = v
+    if not out["token"]:
+        out["token"] = secrets.token_urlsafe(9)
+    if not out["name"]:
+        out["name"] = socket.gethostname()
+    cfg = out
+    try:
+        save_cfg()
+    except OSError:
+        pass          # z. B. normales Benutzerkonto ohne Schreibrecht: Datei wird nur gelesen
+
+
+def save_cfg():
+    with LOCK:
+        tmp = CFG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, CFG_PATH)
+
+
+# ---------------------------------------------------------------- Sensoren (LibreHardwareMonitor, optional)
+def lhm_start():
+    """Temperaturen/Luefter/Spannungen ueber die LibreHardwareMonitor-Bibliothek (nur Windows, braucht Administrator)."""
+    if not NT:
+        LHM["fehler"] = "nur unter Windows"
+        return
+    try:
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        d = os.path.join(base, "lhm")
+        import pythonnet
+        try:
+            pythonnet.load("netfx")
+        except Exception:
+            pass
+        import clr  # noqa
+        sys.path.append(d)
+        os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+        clr.AddReference(os.path.join(d, "LibreHardwareMonitorLib.dll"))
+        from LibreHardwareMonitor.Hardware import Computer
+        c = Computer()
+        for a in ("IsCpuEnabled", "IsGpuEnabled", "IsMotherboardEnabled", "IsControllerEnabled", "IsStorageEnabled", "IsMemoryEnabled"):
+            try:
+                setattr(c, a, True)
+            except Exception:
+                pass
+        c.Open()
+        LHM["computer"] = c
+        LHM["ok"] = True
+        atexit.register(luefter_alle_auto)
+    except Exception as e:
+        LHM["fehler"] = ("%s: %s" % (type(e).__name__, e))[:300]
+
+
+def _walk(hw):
+    yield hw
+    for s in hw.SubHardware:
+        yield from _walk(s)
+
+
+def lhm_lesen():
+    """-> dict mit temps, luefter, steuerungen (jeweils Listen)"""
+    out = {"temps": [], "luefter": [], "steuer": [], "last": [], "takt": [], "strom": []}
+    c = LHM["computer"]
+    if not (LHM["ok"] and c):
+        return out
+    ctl = {}
+    for top in c.Hardware:
+        for hw in _walk(top):
+            try:
+                hw.Update()
+            except Exception:
+                continue
+            typ_hw = str(hw.HardwareType)
+            for s in hw.Sensors:
+                try:
+                    st = str(s.SensorType)
+                    v = s.Value
+                    if v is None:
+                        continue
+                    v = float(v)
+                    item = {"id": str(s.Identifier), "name": s.Name, "hw": hw.Name, "hwtyp": typ_hw, "wert": round(v, 1)}
+                    if st == "Temperature":
+                        out["temps"].append(item)
+                    elif st == "Fan":
+                        out["luefter"].append(item)
+                    elif st == "Control":
+                        out["steuer"].append(item)
+                        if s.Control is not None:
+                            ctl[str(s.Identifier)] = s.Control
+                    elif st == "Load":
+                        out["last"].append(item)
+                    elif st == "Clock":
+                        out["takt"].append(item)
+                    elif st == "Power":
+                        out["strom"].append(item)
+                except Exception:
+                    continue
+    LHM["controls"] = ctl
+    return out
+
+
+def temp_quelle(sens, quelle):
+    def best(f):
+        w = [t["wert"] for t in sens["temps"] if f(t)]
+        return max(w) if w else None
+    cpu = best(lambda t: t["hwtyp"] == "Cpu" and ("Package" in t["name"] or "Tctl" in t["name"] or "Core" in t["name"] or "CPU" in t["name"]))
+    if cpu is None:
+        cpu = best(lambda t: t["hwtyp"] == "Cpu")
+    gpu = best(lambda t: t["hwtyp"].startswith("Gpu") and "Core" in t["name"]) or best(lambda t: t["hwtyp"].startswith("Gpu"))
+    if quelle == "gpu":
+        return gpu
+    if quelle == "max":
+        w = [x for x in (cpu, gpu) if x is not None]
+        return max(w) if w else None
+    return cpu
+
+
+def kurve_prozent(kurve, t):
+    pts = sorted((float(a), float(b)) for a, b in kurve)
+    if not pts:
+        return None
+    if t <= pts[0][0]:
+        return pts[0][1]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if t <= x1:
+            return y0 + (y1 - y0) * (t - x0) / ((x1 - x0) or 1)
+    return pts[-1][1]
+
+
+def luefter_alle_auto():
+    for c in list(LHM["controls"].values()):
+        try:
+            c.SetDefault()
+        except Exception:
+            pass
+
+
+def luefter_regeln(sens):
+    """Setzt die Luefter nach Modus. Sicherheit: bei Notfall-Temperatur immer 100 %, ohne Messwert -> Automatik des Mainboards."""
+    ctl = LHM["controls"]
+    notfall = float(cfg["schwellen"].get("notfall_temp", 92))
+    heiss = temp_quelle(sens, "max")
+    for cid, c in ctl.items():
+        e = cfg["luefter"].get(cid) or {}
+        modus = e.get("modus", "auto")
+        try:
+            if heiss is not None and heiss >= notfall:
+                c.SetSoftware(100.0)
+            elif modus == "fest":
+                c.SetSoftware(max(20.0, min(100.0, float(e.get("fest", 50)))))
+            elif modus == "kurve":
+                t = temp_quelle(sens, e.get("quelle", "cpu"))
+                p = kurve_prozent(e.get("kurve") or [], t) if t is not None else None
+                if p is None:
+                    c.SetDefault()
+                else:
+                    c.SetSoftware(max(20.0, min(100.0, p)))
+            else:
+                c.SetDefault()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- Messen
+_net = {"t": 0, "rx": 0, "tx": 0, "down": 0.0, "up": 0.0}
+
+
+def messen():
+    cpu = psutil.cpu_percent(interval=None)
+    vm = psutil.virtual_memory()
+    disks = []
+    for p in psutil.disk_partitions(all=False):
+        if NT and "cdrom" in p.opts:
+            continue
+        try:
+            u = psutil.disk_usage(p.mountpoint)
+        except Exception:
+            continue
+        disks.append({"name": p.mountpoint, "gesamt": u.total, "frei": u.free, "prozent": u.percent})
+    n = psutil.net_io_counters()
+    now = time.time()
+    if _net["t"]:
+        dt = max(0.5, now - _net["t"])
+        _net["down"] = (n.bytes_recv - _net["rx"]) / dt
+        _net["up"] = (n.bytes_sent - _net["tx"]) / dt
+    _net.update(t=now, rx=n.bytes_recv, tx=n.bytes_sent)
+    sens = lhm_lesen()
+    if LHM["ok"]:
+        luefter_regeln(sens)
+    cput = temp_quelle(sens, "cpu")
+    gput = temp_quelle(sens, "gpu")
+    bat = None
+    try:
+        b = psutil.sensors_battery()
+        if b:
+            bat = {"prozent": round(b.percent), "netz": bool(b.power_plugged)}
+    except Exception:
+        pass
+    freq = None
+    try:
+        f = psutil.cpu_freq()
+        freq = round(f.current) if f else None
+    except Exception:
+        pass
+    steuer = []
+    for s in sens["steuer"]:
+        e = cfg["luefter"].get(s["id"]) or {}
+        steuer.append({"id": s["id"], "name": s["name"], "hw": s["hw"], "prozent": s["wert"], "modus": e.get("modus", "auto"),
+                       "fest": e.get("fest", 50), "quelle": e.get("quelle", "cpu"),
+                       "kurve": e.get("kurve") or [[40, 30], [60, 50], [80, 100]]})
+    st = {
+        "name": cfg["name"], "version": VERSION, "zeit": now, "system": platform.platform(), "start": psutil.boot_time(),
+        "cpu": {"last": cpu, "temp": cput, "takt": freq, "kerne": psutil.cpu_count(logical=True)},
+        "gpu": {"temp": gput},
+        "ram": {"gesamt": vm.total, "frei": vm.available, "prozent": vm.percent},
+        "platten": disks, "netz": {"down": round(_net["down"]), "up": round(_net["up"])},
+        "temps": sens["temps"], "luefter": sens["luefter"], "steuer": steuer, "strom": sens["strom"],
+        "akku": bat, "sensoren": LHM["ok"], "sensor_fehler": LHM["fehler"],
+        "admin": ist_admin(), "schwellen": cfg["schwellen"],
+        "programme": [{"i": i, "name": p.get("name", "")} for i, p in enumerate(cfg["programme"])],
+    }
+    return st, cput, gput, disks, vm
+
+
+def ist_admin():
+    if not NT:
+        return os.geteuid() == 0 if hasattr(os, "geteuid") else False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def warnungen_pruefen(cput, gput, disks, vm, st):
+    s = cfg["schwellen"]
+    aktiv = {}
+    if cput is not None and cput >= float(s["cpu_temp"]):
+        aktiv["cpu_temp"] = "Prozessor ist heiß: %.0f °C" % cput
+    if gput is not None and gput >= float(s["gpu_temp"]):
+        aktiv["gpu_temp"] = "Grafikkarte ist heiß: %.0f °C" % gput
+    if vm.percent >= float(s["ram_prozent"]):
+        aktiv["ram"] = "Arbeitsspeicher fast voll: %.0f %%" % vm.percent
+    for d in disks:
+        if d["gesamt"] > 2e9 and 100 - d["prozent"] <= float(s["platte_frei_prozent"]):
+            aktiv["platte:" + d["name"]] = "Laufwerk %s fast voll: nur noch %.0f %% frei" % (d["name"], 100 - d["prozent"])
+    # Luefter steht, obwohl er laufen sollte
+    for sc in st["steuer"]:
+        if sc["prozent"] >= 35:
+            fans = [f for f in st["luefter"] if f["hw"] == sc["hw"]]
+            if fans and all(f["wert"] < 50 for f in fans):
+                aktiv["luefter:" + sc["hw"]] = "Lüfter von %s dreht nicht, obwohl er laufen sollte" % sc["hw"]
+    with LOCK:
+        for k in list(WARN):
+            if k not in aktiv:
+                del WARN[k]
+        for k, t in aktiv.items():
+            if k not in WARN:
+                WARN[k] = {"key": k, "text": t, "seit": time.time()}
+            else:
+                WARN[k]["text"] = t
+
+
+def mess_schleife():
+    psutil.cpu_percent(interval=None)
+    n = 0
+    while not STOP.is_set():
+        try:
+            st, cput, gput, disks, vm = messen()
+            warnungen_pruefen(cput, gput, disks, vm, st)
+            with LOCK:
+                STATUS.clear()
+                STATUS.update(st)
+                n += 1
+                if n % 3 == 0:
+                    HIST.append([int(time.time()), st["cpu"]["last"], st["ram"]["prozent"], cput, gput, st["netz"]["down"], st["netz"]["up"]])
+                    del HIST[:-2160]
+        except Exception as e:
+            with LOCK:
+                STATUS["fehler"] = str(e)[:200]
+        STOP.wait(3.5)
+
+
+# ---------------------------------------------------------------- Befehle
+def _run(args):
+    kw = {}
+    if NT:
+        kw["creationflags"] = 0x08000000     # kein Konsolenfenster
+    subprocess.Popen(args, **kw)
+
+
+def _taste(vk, n=1):
+    import ctypes
+    for _ in range(n):
+        ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+
+
+def befehl(b):
+    a = str(b.get("aktion", ""))
+    verz = max(0, min(600, int(b.get("verzoegerung", 30) or 0)))
+    if a in ("herunterfahren", "neustart", "ruhezustand", "standby", "sperren", "bildschirm_aus", "stumm", "lauter", "leiser") and not NT:
+        raise RuntimeError("Nur unter Windows möglich")
+    if a == "herunterfahren":
+        _run(["shutdown", "/s", "/t", str(verz), "/c", "Herunterfahren per PC Steuerung"])
+        return "PC fährt in %d Sekunden herunter" % verz
+    if a == "neustart":
+        _run(["shutdown", "/r", "/t", str(verz), "/c", "Neustart per PC Steuerung"])
+        return "PC startet in %d Sekunden neu" % verz
+    if a == "abbrechen":
+        _run(["shutdown", "/a"])
+        return "Herunterfahren/Neustart abgebrochen"
+    if a == "ruhezustand":
+        _run(["shutdown", "/h"])
+        return "Ruhezustand"
+    if a == "standby":
+        _run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
+        return "Standby"
+    if a == "sperren":
+        _run(["rundll32.exe", "user32.dll,LockWorkStation"])
+        return "Bildschirm gesperrt"
+    if a == "bildschirm_aus":
+        import ctypes
+        ctypes.windll.user32.SendMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        return "Bildschirm aus"
+    if a == "stumm":
+        _taste(0xAD)
+        return "Stumm umgeschaltet"
+    if a == "lauter":
+        _taste(0xAF, 5)
+        return "Lauter"
+    if a == "leiser":
+        _taste(0xAE, 5)
+        return "Leiser"
+    if a == "start":
+        i = int(b.get("index", -1))
+        with LOCK:
+            progs = list(cfg["programme"])
+        if not 0 <= i < len(progs):
+            raise RuntimeError("Programm nicht in der Liste")
+        p = progs[i]
+        args = [p["pfad"]] + ([x for x in str(p.get("args", "")).split(" ") if x])
+        _run(args)
+        return "%s gestartet" % p.get("name", "Programm")
+    if a == "beenden":
+        pid = int(b.get("pid", 0))
+        if pid in (0, 4, os.getpid()):
+            raise RuntimeError("Dieser Prozess darf nicht beendet werden")
+        p = psutil.Process(pid)
+        if p.name().lower() in GESCHUETZT:
+            raise RuntimeError("Systemprozess, wird nicht beendet")
+        n = p.name()
+        p.terminate()
+        return "%s beendet" % n
+    raise RuntimeError("Unbekannter Befehl")
+
+
+GESCHUETZT = {"system", "system idle process", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
+              "smss.exe", "svchost.exe", "dwm.exe", "explorer.exe", "registry", "memory compression", "pc-steuerung.exe"}
+
+
+def prozesse():
+    out = []
+    for p in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent"]):
+        try:
+            out.append({"pid": p.info["pid"], "name": p.info["name"] or "?", "ram": p.info["memory_info"].rss if p.info["memory_info"] else 0,
+                        "geschuetzt": (p.info["name"] or "").lower() in GESCHUETZT})
+        except Exception:
+            pass
+    out.sort(key=lambda x: -x["ram"])
+    return out[:20]
+
+
+def luefter_setzen(b):
+    cid = str(b.get("id", ""))
+    if cid not in LHM["controls"]:
+        raise RuntimeError("Lüftersteuerung nicht gefunden (Programm als Administrator gestartet?)")
+    modus = str(b.get("modus", "auto"))
+    if modus not in ("auto", "fest", "kurve"):
+        raise RuntimeError("Unbekannter Modus")
+    e = {"modus": modus, "fest": max(20, min(100, int(b.get("fest", 50)))), "quelle": b.get("quelle") if b.get("quelle") in ("cpu", "gpu", "max") else "cpu"}
+    k = b.get("kurve") or [[40, 30], [60, 50], [80, 100]]
+    e["kurve"] = [[max(0, min(120, float(x))), max(20, min(100, float(y)))] for x, y in k][:8]
+    with LOCK:
+        cfg["luefter"][cid] = e
+        save_cfg()
+    if modus == "auto":
+        try:
+            LHM["controls"][cid].SetDefault()
+        except Exception:
+            pass
+
+
+def schwellen_setzen(b):
+    with LOCK:
+        for k in cfg["schwellen"]:
+            if k in b:
+                cfg["schwellen"][k] = max(1, min(120, float(b[k])))
+        save_cfg()
+
+
+
+# ---------------------------------------------------------------- Bildschirmaufloesung (Windows)
+def _devmode():
+    import ctypes
+    from ctypes import wintypes
+
+    class DEVMODE(ctypes.Structure):
+        _fields_ = [("dmDeviceName", ctypes.c_wchar * 32), ("dmSpecVersion", wintypes.WORD), ("dmDriverVersion", wintypes.WORD),
+                    ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
+                    ("dmPositionX", ctypes.c_long), ("dmPositionY", ctypes.c_long), ("dmDisplayOrientation", wintypes.DWORD),
+                    ("dmDisplayFixedOutput", wintypes.DWORD), ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
+                    ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short), ("dmCollate", ctypes.c_short),
+                    ("dmFormName", ctypes.c_wchar * 32), ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
+                    ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD), ("dmDisplayFlags", wintypes.DWORD),
+                    ("dmDisplayFrequency", wintypes.DWORD), ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
+                    ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD), ("dmReserved1", wintypes.DWORD),
+                    ("dmReserved2", wintypes.DWORD), ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
+    d = DEVMODE()
+    d.dmSize = ctypes.sizeof(DEVMODE)
+    return d
+
+
+def aufloesung_liste():
+    if not NT:
+        raise RuntimeError("Nur unter Windows möglich")
+    import ctypes
+    u = ctypes.windll.user32
+    cur = _devmode()
+    u.EnumDisplaySettingsW(None, -1, ctypes.byref(cur))
+    modi = set()
+    i = 0
+    while True:
+        d = _devmode()
+        if not u.EnumDisplaySettingsW(None, i, ctypes.byref(d)):
+            break
+        if d.dmBitsPerPel >= 24 and d.dmPelsWidth >= 640:
+            modi.add((int(d.dmPelsWidth), int(d.dmPelsHeight), int(d.dmDisplayFrequency)))
+        i += 1
+    return {"aktuell": [int(cur.dmPelsWidth), int(cur.dmPelsHeight), int(cur.dmDisplayFrequency)],
+            "modi": [list(m) for m in sorted(modi, key=lambda m: (-m[0] * m[1], -m[2]))][:200]}
+
+
+def aufloesung_setzen(b):
+    """Stellt die Aufloesung des Hauptbildschirms ein (mit dem virtuellen Bildschirm auch ohne Monitor moeglich)."""
+    if not NT:
+        raise RuntimeError("Nur unter Windows möglich")
+    import ctypes
+    w, h = int(b.get("breite", 0)), int(b.get("hoehe", 0))
+    f = int(b.get("hz", 60) or 60)
+    if not (640 <= w <= 7680 and 480 <= h <= 4320):
+        raise RuntimeError("Ungültige Auflösung")
+    if [w, h, f] not in aufloesung_liste()["modi"]:
+        # gleiche Groesse mit anderer Frequenz erlauben
+        gl = [m for m in aufloesung_liste()["modi"] if m[0] == w and m[1] == h]
+        if not gl:
+            raise RuntimeError("Diese Auflösung bietet der Bildschirm nicht an. Beim virtuellen Bildschirm in vdd_settings.xml ergänzen.")
+        f = gl[0][2]
+    d = _devmode()
+    ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(d))
+    d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency = w, h, f
+    d.dmFields = 0x80000 | 0x100000 | 0x400000
+    r = ctypes.windll.user32.ChangeDisplaySettingsExW(None, ctypes.byref(d), None, 1, None)   # 1 = CDS_UPDATEREGISTRY
+    if r != 0:
+        raise RuntimeError("Windows hat die Auflösung abgelehnt (Code %d)" % r)
+    return "Auflösung %d×%d (%d Hz)" % (w, h, f)
+
+
+# ---------------------------------------------------------------- Netzwerk
+FAILS = {}
+
+
+class H(BaseHTTPRequestHandler):
+    server_version = "PCSteuerung"
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json; charset=utf-8"):
+        b = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def auth(self):
+        ip = self.client_address[0]
+        n, until = FAILS.get(ip, (0, 0))
+        if until > time.time():
+            return False
+        t = self.headers.get("X-Token") or urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("t", [""])[0]
+        ok = bool(t) and hmac.compare_digest(t.encode(), cfg["token"].encode())
+        if ok:
+            FAILS.pop(ip, None)
+        else:
+            FAILS[ip] = (n + 1, time.time() + 60 if n + 1 >= 5 else 0)
+            time.sleep(0.4)
+        return ok
+
+    def do_GET(self):
+        p = urllib.parse.urlparse(self.path).path
+        if p == "/api/ping":
+            return self.send(200, json.dumps({"pc_steuerung": True, "version": VERSION, "name": cfg["name"]}))
+        if not self.auth():
+            return self.send(401, json.dumps({"fehler": "Zugangscode falsch"}))
+        with LOCK:
+            if p == "/api/status":
+                s = dict(STATUS)
+                s["warnungen"] = list(WARN.values())
+                return self.send(200, json.dumps(s))
+            if p == "/api/verlauf":
+                return self.send(200, json.dumps({"punkte": HIST[-360:]}))
+        if p == "/api/aufloesung":
+            try:
+                return self.send(200, json.dumps(aufloesung_liste()))
+            except Exception as e:
+                return self.send(400, json.dumps({"fehler": str(e)[:200]}))
+        if p == "/api/prozesse":
+            return self.send(200, json.dumps({"liste": prozesse()}))
+        self.send(404, json.dumps({"fehler": "unbekannt"}))
+
+    def do_POST(self):
+        if not self.auth():
+            return self.send(401, json.dumps({"fehler": "Zugangscode falsch"}))
+        p = urllib.parse.urlparse(self.path).path
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            b = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
+            if p == "/api/befehl":
+                return self.send(200, json.dumps({"ok": True, "text": befehl(b)}))
+            if p == "/api/luefter":
+                luefter_setzen(b)
+                return self.send(200, json.dumps({"ok": True}))
+            if p == "/api/aufloesung":
+                return self.send(200, json.dumps({"ok": True, "text": aufloesung_setzen(b)}))
+            if p == "/api/schwellen":
+                schwellen_setzen(b)
+                return self.send(200, json.dumps({"ok": True}))
+            return self.send(404, json.dumps({"fehler": "unbekannt"}))
+        except Exception as e:
+            return self.send(400, json.dumps({"fehler": str(e)[:200]}))
+
+
+# ---------------------------------------------------------------- Start
+def meldung(text, titel="PC Steuerung"):
+    if NT:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, text, titel, 0x40)
+    else:
+        print(titel + ":\n" + text)
+
+
+def lokale_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+
+
+def main():
+    load_cfg()
+    if "--code" in sys.argv:
+        t = "Diese Angaben trägst du in IP Monitor ein (Menü → PC Steuerung → PC hinzufügen):\n\nIP-Adresse: %s\nAnschluss (Port): %d\nZugangscode: %s\n\nDer Code steht auch in:\n%s" % (
+            lokale_ip(), cfg["port"], cfg["token"], CFG_PATH)
+        if NT:
+            try:
+                subprocess.run(["clip"], input=cfg["token"].encode("utf-16"), creationflags=0x08000000, check=False)
+                t += "\n\n(Der Zugangscode wurde in die Zwischenablage kopiert.)"
+            except Exception:
+                pass
+        meldung(t)
+        return
+    if "--config" in sys.argv:
+        if NT:
+            os.startfile(CFG_PATH)
+        else:
+            print(CFG_PATH)
+        return
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), H)
+    except OSError:
+        return          # laeuft schon
+    lhm_start()
+    threading.Thread(target=mess_schleife, daemon=True).start()
+    if "--test" in sys.argv:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        time.sleep(6)
+        print("SENSOREN:", STATUS.get("sensoren"), "| FEHLER:", STATUS.get("sensor_fehler"), "| Temperaturen:", len(STATUS.get("temps", [])), "| Luefter:", len(STATUS.get("luefter", [])), "| Steuerungen:", len(STATUS.get("steuer", [])))
+        return
+    try:
+        srv.serve_forever()
+    finally:
+        STOP.set()
+        luefter_alle_auto()
+
+
+if __name__ == "__main__":
+    main()

@@ -1647,6 +1647,157 @@ def wol_action(b):
         raise RuntimeError("Unbekannte Aktion")
 
 
+# ---------------------------------------------------------------- PC Steuerung (zweites Programm auf dem PC)
+PCS_PFADE = ("/api/status", "/api/verlauf", "/api/prozesse", "/api/aufloesung", "/api/befehl", "/api/luefter", "/api/schwellen")
+PCS_WARN = {}       # id -> {key: text}  (zuletzt gemeldete Warnungen)
+
+
+def pcs_liste():
+    with LOCK:
+        pcs = [dict(p) for p in cfg.get("pcs_ctl", [])]
+    for p in pcs:
+        p.pop("code", None)
+    return pcs
+
+
+def pcs_call(pid, pfad, body=None, timeout=6):
+    with LOCK:
+        pc = next((dict(p) for p in cfg.get("pcs_ctl", []) if p["id"] == pid), None)
+    if not pc:
+        return {"fehler": "PC nicht gefunden"}
+    if pfad not in PCS_PFADE:
+        return {"fehler": "Nicht erlaubt"}
+    req = urllib.request.Request("http://%s:%d%s" % (pc["ip"], int(pc.get("port", 8767)), pfad),
+                                 data=json.dumps(body).encode("utf-8") if body is not None else None,
+                                 headers={"X-Token": pc.get("code", ""), "Content-Type": "application/json"},
+                                 method="POST" if body is not None else "GET")
+    try:
+        return json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            j = json.loads(e.read().decode("utf-8"))
+            return {"fehler": j.get("fehler") or "Fehler %d" % e.code}
+        except Exception:
+            return {"fehler": "Fehler %d" % e.code}
+    except Exception:
+        return {"fehler": "PC Steuerung antwortet nicht. Läuft der PC und das Programm „PC Steuerung“?"}
+
+
+def pcs_action(b):
+    akt = str(b.get("aktion", ""))
+    if akt == "add":
+        ip = str(ipaddress.IPv4Address(str(b.get("ip", "")).strip()))
+        port = int(b.get("port") or 8767)
+        code = str(b.get("code", "")).strip()
+        if not code:
+            raise RuntimeError("Bitte den Zugangscode eintragen (am PC: Startmenü → „PC Steuerung Zugangscode“)")
+        if not 1 <= port <= 65535:
+            raise RuntimeError("Ungültiger Anschluss")
+        with LOCK:
+            pcs = [p for p in cfg.get("pcs_ctl", []) if p["ip"] != ip]
+            pcs.append({"id": secrets.token_hex(4), "name": str(b.get("name", "")).strip()[:40] or "PC", "ip": ip, "port": port, "code": code})
+            cfg["pcs_ctl"] = pcs[-10:]
+            save_cfg()
+        return
+    pid = str(b.get("id", ""))
+    if akt == "del":
+        with LOCK:
+            cfg["pcs_ctl"] = [p for p in cfg.get("pcs_ctl", []) if p["id"] != pid]
+            save_cfg()
+        return
+    raise RuntimeError("Unbekannte Aktion")
+
+
+def pcs_loop():
+    """Fragt alle 30 s die PCs ab und meldet neue Warnungen (Ueberhitzung, volle Platte, Luefter steht) per Push."""
+    while not STOP.wait(30):
+        with LOCK:
+            pcs = [dict(p) for p in cfg.get("pcs_ctl", [])]
+        for p in pcs:
+            st = pcs_call(p["id"], "/api/status", timeout=5)
+            if st.get("fehler") or "warnungen" not in st:
+                continue
+            neu = {w["key"]: w["text"] for w in st["warnungen"]}
+            alt = PCS_WARN.get(p["id"], {})
+            for k, t in neu.items():
+                if k not in alt:
+                    add_log(p["ip"], p["name"], "WARNUNG", t)
+                    threading.Thread(target=push_event, daemon=True, args=("PC Warnung: " + p["name"], t, "hoch", "warning")).start()
+            PCS_WARN[p["id"]] = neu
+
+
+PCSTEUERUNG_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC Steuerung</title><style>
+*{box-sizing:border-box}body{margin:0;background:#EEF2FA;color:#14213D;font-family:Segoe UI,Roboto,sans-serif}
+main{max-width:720px;margin:0 auto;padding:16px}h1{font-size:24px;margin:8px 0 12px}h2{font-size:17px;margin:0 0 10px}
+.c{background:#fff;border-radius:20px;padding:16px;margin-bottom:12px;box-shadow:0 1px 8px rgba(20,33,61,.08)}
+a.zur{color:#2F6BFF;font-weight:700;text-decoration:none}input,select{width:100%;min-height:44px;border:1px solid #DCE6F7;border-radius:12px;padding:0 12px;font-size:16px;margin-bottom:8px;background:#fff}
+button{min-height:44px;border:0;border-radius:14px;padding:0 14px;font-size:15px;font-weight:700;background:#2F6BFF;color:#fff}
+button.w{background:#E8EEFB;color:#14213D}button.r{background:#E5484D}button.on{background:#14213D;color:#fff}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.k{background:#F4F7FD;border-radius:14px;padding:10px}.k b{display:block;font-size:22px}.k span{font-size:12px;color:#51607E}
+.s{font-size:13px;color:#51607E}.row{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #EEF2FA;font-size:14px}
+.bar{height:10px;border-radius:6px;background:#E3EAF6;overflow:hidden;margin:4px 0 8px}.bar i{display:block;height:100%;background:#2F6BFF}
+.warn{background:#FFF1F1;border:1px solid #F3B4B6;border-radius:14px;padding:10px;margin-bottom:8px;font-weight:700;color:#9B1C1F}
+#msg{font-weight:700;min-height:22px;margin-bottom:8px}.bt{display:flex;flex-wrap:wrap;gap:8px}.chips button{margin:0 6px 6px 0}canvas{width:100%;height:120px;background:#F4F7FD;border-radius:12px}
+.cv{display:grid;grid-template-columns:1fr 1fr;gap:6px}</style></head><body><main>
+<a class="zur" href="/m">‹ Zurück</a><h1>PC Steuerung</h1><div id="msg" role="status"></div><div class="chips" id="chips"></div>
+<div id="main"></div>
+<div class="c"><h2>PC hinzufügen</h2><div class="s" style="margin-bottom:8px">Auf dem PC im Startmenü „PC Steuerung Zugangscode“ öffnen. Dort stehen IP-Adresse und Code.</div>
+<input id="nm" placeholder="Name, z. B. Haupt-PC"><input id="ip" placeholder="IP-Adresse des PCs"><input id="pt" placeholder="Anschluss (Port), meist 8767" value="8767"><input id="cd" placeholder="Zugangscode" autocomplete="off"><button id="add">Speichern</button></div>
+</main><script>
+const $=s=>document.querySelector(s),esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let PCS=[],SEL=localStorage.getItem('pcsel')||'',ST=null,TM=null,BUSY=false,EDIT=false;
+function msg(t,bad){const m=$('#msg');m.textContent=t||'';m.style.color=bad?'#9B1C1F':'#16794C';if(t)setTimeout(()=>{if(m.textContent===t)m.textContent=''},6000)}
+async function api(path,body){try{const r=await fetch('/api/pcs/call',{method:'POST',body:JSON.stringify({id:SEL,pfad:path,body:body===undefined?null:body})});const j=await r.json();return j}catch(e){return{fehler:'Keine Verbindung zum Server'}}}
+function gb(b){return b>=1e12?(b/1e12).toFixed(1)+' TB':(b/1e9).toFixed(b>=1e11?0:1)+' GB'}
+function sp(b){return b>=1e6?(b/1e6).toFixed(1)+' MB/s':(b/1e3).toFixed(0)+' kB/s'}
+function t(v){return v==null?'–':Math.round(v)+' °C'}
+async function loadPcs(){const r=await fetch('/api/pcs');const j=await r.json();PCS=j.pcs||[];if(!PCS.find(p=>p.id===SEL))SEL=PCS[0]?PCS[0].id:'';chips();poll()}
+function chips(){$('#chips').innerHTML=PCS.map(p=>`<button class="${p.id===SEL?'on':'w'}" data-id="${p.id}">${esc(p.name)}</button>`).join('')+(PCS.length?'':'<div class="c s">Noch kein PC. Unten hinzufügen.</div>')}
+$('#chips').onclick=e=>{const b=e.target.closest('button');if(!b)return;SEL=b.dataset.id;localStorage.setItem('pcsel',SEL);ST=null;chips();poll()};
+$('#add').onclick=async()=>{const r=await fetch('/api/pcs',{method:'POST',body:JSON.stringify({aktion:'add',name:$('#nm').value,ip:$('#ip').value,port:$('#pt').value,code:$('#cd').value})});const j=await r.json();if(j.fehler)return msg(j.fehler,1);$('#cd').value='';msg('Gespeichert');loadPcs()};
+async function poll(){clearTimeout(TM);if(!SEL){$('#main').innerHTML='';return}
+ if(!EDIT&&!BUSY){const s=await api('/api/status');if(s.fehler){ST=null;$('#main').innerHTML=`<div class="c"><b>${esc(s.fehler)}</b><div class="s" style="margin-top:6px">Zum Aufwecken: Menü → PC aufwecken.</div><div style="margin-top:10px"><button class="w r" id="del">PC entfernen</button></div></div>`;$('#del').onclick=async()=>{if(confirm('PC aus der Liste entfernen?')){await fetch('/api/pcs',{method:'POST',body:JSON.stringify({aktion:'del',id:SEL})});SEL='';loadPcs()}}}
+ else{ST=s;draw()}}
+ TM=setTimeout(poll,4000)}
+function draw(){const s=ST;let h='';
+ (s.warnungen||[]).forEach(w=>h+=`<div class="warn">⚠ ${esc(w.text)}</div>`);
+ h+=`<div class="c"><h2>${esc(s.name)}</h2><div class="g"><div class="k"><b>${Math.round(s.cpu.last)} %</b><span>Prozessor${s.cpu.temp!=null?' · '+t(s.cpu.temp):''}</span></div><div class="k"><b>${Math.round(s.ram.prozent)} %</b><span>Arbeitsspeicher</span></div><div class="k"><b>${t(s.gpu.temp)}</b><span>Grafikkarte</span></div><div class="k"><b>${sp(s.netz.down)}</b><span>Download · Upload ${sp(s.netz.up)}</span></div></div>
+ <div class="s" style="margin-top:8px">Läuft seit ${new Date(s.start*1000).toLocaleString('de-DE')}${s.akku?' · Akku '+s.akku.prozent+' %':''}</div>
+ ${!s.sensoren?`<div class="s" style="margin-top:6px">Temperaturen und Lüfter sind nicht verfügbar${s.admin?'':' (Programm läuft nicht als Administrator)'}. ${esc(s.sensor_fehler||'')}</div>`:''}</div>`;
+ h+=`<div class="c"><h2>Verlauf (letzte Stunde)</h2><canvas id="cv" width="640" height="240"></canvas><div class="s">Blau: Prozessor · Grün: Arbeitsspeicher · Rot: Prozessor-Temperatur</div></div>`;
+ if(s.temps.length||s.luefter.length){h+=`<div class="c"><h2>Temperaturen und Lüfter</h2>`+s.temps.slice(0,14).map(x=>`<div class="row"><span>${esc(x.hw)} · ${esc(x.name)}</span><b>${Math.round(x.wert)} °C</b></div>`).join('')+s.luefter.map(x=>`<div class="row"><span>${esc(x.name)}</span><b>${Math.round(x.wert)} U/min</b></div>`).join('')+'</div>'}
+ if(s.steuer.length){h+=`<div class="c"><h2>Lüftersteuerung</h2><div class="s" style="margin-bottom:8px">Auto = Mainboard regelt selbst. Fest = feste Drehzahl in Prozent. Kurve = je nach Temperatur. Ab ${s.schwellen.notfall_temp} °C laufen alle Lüfter sicherheitshalber auf 100 %. Mindestens 20 %.</div>`+s.steuer.map((c,i)=>`<div class="k" style="margin-bottom:8px" data-i="${i}"><b style="font-size:16px">${esc(c.hw)} · ${esc(c.name)} (${Math.round(c.prozent)} %)</b>
+  <div class="bt" style="margin:8px 0">${['auto','fest','kurve'].map(m=>`<button class="${c.modus===m?'on':'w'}" data-m="${m}" data-i="${i}">${{auto:'Auto',fest:'Fest',kurve:'Kurve'}[m]}</button>`).join('')}</div>
+  ${c.modus==='fest'?`<input type="range" min="20" max="100" value="${c.fest}" data-fest="${i}"><div class="s">Aktuell eingestellt: ${c.fest} %</div>`:''}
+  ${c.modus==='kurve'?`<select data-q="${i}">${['cpu','gpu','max'].map(q=>`<option value="${q}" ${c.quelle===q?'selected':''}>${{cpu:'nach Prozessor-Temperatur',gpu:'nach Grafikkarten-Temperatur',max:'nach der höheren Temperatur'}[q]}</option>`).join('')}</select><div class="cv">${c.kurve.map((p,j)=>`<input data-kt="${i}-${j}" value="${p[0]}" inputmode="numeric" aria-label="Temperatur ${j+1}"><input data-kp="${i}-${j}" value="${p[1]}" inputmode="numeric" aria-label="Prozent ${j+1}">`).join('')}</div><div class="s">Links Temperatur in °C, rechts Lüfter in %</div><button data-save="${i}" style="margin-top:8px">Kurve speichern</button>`:''}</div>`).join('')+'</div>'}
+ h+=`<div class="c"><h2>Laufwerke</h2>`+s.platten.filter(d=>d.gesamt>5e8).map(d=>`<div class="row"><span>${esc(d.name)}</span><span>${gb(d.frei)} frei von ${gb(d.gesamt)}</span></div><div class="bar"><i style="width:${d.prozent}%;${d.prozent>92?'background:#E5484D':''}"></i></div>`).join('')+'</div>';
+ h+=`<div class="c"><h2>Fernbefehle</h2><div class="bt"><button class="r" data-b="herunterfahren">Herunterfahren</button><button class="r" data-b="neustart">Neustart</button><button class="w" data-b="ruhezustand">Ruhezustand</button><button class="w" data-b="standby">Standby</button><button class="w" data-b="sperren">Sperren</button><button class="w" data-b="bildschirm_aus">Bildschirm aus</button><button class="w" data-b="abbrechen">Abbrechen</button></div>
+ <div class="s" style="margin:8px 0">Herunterfahren und Neustart starten nach 30 Sekunden; mit „Abbrechen“ lässt es sich noch stoppen.</div><div class="bt"><button class="w" data-b="leiser">Leiser</button><button class="w" data-b="stumm">Stumm</button><button class="w" data-b="lauter">Lauter</button></div></div>`;
+ if(s.programme.length)h+=`<div class="c"><h2>Programme starten</h2><div class="bt">`+s.programme.map(p=>`<button class="w" data-start="${p.i}">${esc(p.name)}</button>`).join('')+`</div></div>`;
+ h+=`<div class="c"><h2>Bildschirmauflösung</h2><div class="s" style="margin-bottom:8px">Mit dem virtuellen Bildschirm kannst du die Auflösung an dein Fenster anpassen (z. B. für Chrome Remote Desktop im Vollbild).</div><button class="w" id="resl">Auflösungen laden</button><div id="resbox"></div></div>
+ <div class="c"><h2>Programme auf dem PC</h2><button class="w" id="procs">Laufende Programme anzeigen</button><div id="pbox"></div></div>
+ <div class="c"><h2>Warnschwellen</h2><div class="s" style="margin-bottom:8px">Warnung aufs Handy, wenn …</div>`+[['cpu_temp','Prozessor heißer als (°C)'],['gpu_temp','Grafikkarte heißer als (°C)'],['ram_prozent','Arbeitsspeicher voller als (%)'],['platte_frei_prozent','Laufwerk weniger frei als (%)'],['notfall_temp','Notfall: alle Lüfter 100 % ab (°C)']].map(([k,l])=>`<div class="s">${l}</div><input data-sw="${k}" value="${s.schwellen[k]}" inputmode="numeric">`).join('')+`<button id="swsave">Speichern</button></div>`;
+ const keep=document.activeElement&&document.activeElement.dataset?document.activeElement:null;$('#main').innerHTML=h;drawCv()}
+async function drawCv(){const cv=$('#cv');if(!cv)return;const j=await api('/api/verlauf');if(!j.punkte||!cv.isConnected)return;const P=j.punkte,c=cv.getContext('2d');c.clearRect(0,0,640,240);if(P.length<2)return;
+ const line=(i,col,max)=>{c.beginPath();c.strokeStyle=col;c.lineWidth=3;let st=false;P.forEach((p,k)=>{if(p[i]==null)return;const x=k/(P.length-1)*640,y=236-Math.min(1,p[i]/max)*228;st?c.lineTo(x,y):(c.moveTo(x,y),st=true)});c.stroke()};line(1,'#2F6BFF',100);line(2,'#16A34A',100);line(3,'#E5484D',100)}
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||!SEL)return;
+ if(b.dataset.b){const n=b.textContent;if(!confirm(n+' – wirklich?'))return;const j=await api('/api/befehl',{aktion:b.dataset.b,verzoegerung:30});j.fehler?msg(j.fehler,1):msg(j.text||'Erledigt')}
+ else if(b.dataset.start){const j=await api('/api/befehl',{aktion:'start',index:+b.dataset.start});j.fehler?msg(j.fehler,1):msg(j.text)}
+ else if(b.dataset.m){const c=ST.steuer[+b.dataset.i];const j=await api('/api/luefter',{id:c.id,modus:b.dataset.m,fest:c.fest,quelle:c.quelle,kurve:c.kurve});if(j.fehler)return msg(j.fehler,1);c.modus=b.dataset.m;draw()}
+ else if(b.dataset.save){const i=+b.dataset.save,c=ST.steuer[i],k=[...document.querySelectorAll(`[data-kt^="${i}-"]`)].map((el,j)=>[+el.value,+document.querySelector(`[data-kp="${i}-${j}"]`).value]);const j=await api('/api/luefter',{id:c.id,modus:'kurve',quelle:document.querySelector(`[data-q="${i}"]`).value,kurve:k,fest:c.fest});j.fehler?msg(j.fehler,1):msg('Kurve gespeichert');EDIT=false}
+ else if(b.id==='swsave'){const o={};document.querySelectorAll('[data-sw]').forEach(el=>o[el.dataset.sw]=+el.value);const j=await api('/api/schwellen',o);j.fehler?msg(j.fehler,1):msg('Gespeichert')}
+ else if(b.id==='procs'){BUSY=true;const j=await api('/api/prozesse');BUSY=false;if(j.fehler)return msg(j.fehler,1);$('#pbox').innerHTML=j.liste.map(p=>`<div class="row"><span>${esc(p.name)} <span class="s">${gb(p.ram)}</span></span>${p.geschuetzt?'':`<button class="w r" data-kill="${p.pid}" style="min-height:34px">Beenden</button>`}</div>`).join('')}
+ else if(b.dataset.kill){if(!confirm('Programm beenden? Nicht gespeicherte Daten gehen verloren.'))return;const j=await api('/api/befehl',{aktion:'beenden',pid:+b.dataset.kill});j.fehler?msg(j.fehler,1):(msg(j.text),b.closest('.row').remove())}
+ else if(b.id==='resl'){const j=await api('/api/aufloesung');if(j.fehler)return msg(j.fehler,1);const seen=new Set(),o=j.modi.filter(m=>{const k=m[0]+'x'+m[1];if(seen.has(k))return false;seen.add(k);return true});$('#resbox').innerHTML=`<div class="s" style="margin:8px 0">Jetzt: ${j.aktuell[0]}×${j.aktuell[1]}</div><select id="ressel">${o.map(m=>`<option value="${m[0]}x${m[1]}x${m[2]}">${m[0]} × ${m[1]} (${m[2]} Hz)</option>`).join('')}</select><button id="resset">Auflösung setzen</button><div class="s" style="margin-top:6px">Fehlt deine Größe, muss sie beim virtuellen Bildschirm in <b>C:\\VirtualDisplayDriver\\vdd_settings.xml</b> ergänzt werden.</div>`;BUSY=true}
+ else if(b.id==='resset'){const [w,h,f]=$('#ressel').value.split('x').map(Number);const j=await api('/api/aufloesung',{breite:w,hoehe:h,hz:f});j.fehler?msg(j.fehler,1):msg(j.text);BUSY=false}});
+document.addEventListener('input',e=>{const el=e.target;if(el.dataset&&el.dataset.fest!==undefined){clearTimeout(el._t);el._t=setTimeout(async()=>{const c=ST.steuer[+el.dataset.fest];c.fest=+el.value;const j=await api('/api/luefter',{id:c.id,modus:'fest',fest:c.fest,quelle:c.quelle,kurve:c.kurve});j.fehler?msg(j.fehler,1):msg('Lüfter '+c.fest+' %')},400)}});
+document.addEventListener('focusin',e=>{if(e.target.matches&&e.target.matches('#main input,#main select'))EDIT=true});
+document.addEventListener('focusout',e=>{if(e.target.matches&&e.target.matches('#main input,#main select'))setTimeout(()=>{if(!document.activeElement||!document.activeElement.matches('#main input,#main select'))EDIT=false},300)});
+loadPcs();
+</script></body></html>"""
+
+
 WECKEN_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PC aufwecken</title><style>
 *{box-sizing:border-box}body{margin:0;background:#EEF2FA;color:#14213D;font-family:Segoe UI,Roboto,sans-serif}
@@ -1914,6 +2065,7 @@ const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
  {id:'verlauf',t:'Verlauf und Protokoll',i:IC.clock,k:[['Zuletzt online / offline',A+'#lastcard'],['Protokoll',A+'&log=1'],['Diagramme',A+'#chartcard']]},
  {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard'],['Wohnung (Grundriss)','/wohnung']]},
  {id:'wake',t:'PC aufwecken',i:'M12 3v8M7 6a8 8 0 1 0 10 0',go:'/wecken'},
+ {id:'pcs',t:'PC Steuerung',i:'M3 5h18v11H3zM8 20h8M12 16v4M7 10h3M13 10h4',go:'/pcsteuerung'},
  {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
  {id:'speed',t:'Geschwindigkeit (Up/Download)',i:IC.bars,go:'js:spd'},
  {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set#setcard'],['Meldungen (Push)',A+'&open=set#setcard'],['NAS: Zuhause / Unterwegs','js:app'],['Fingerabdruck beim Start an/aus','js:bio'],['Server aktualisieren','js:upd']]}];
@@ -2038,6 +2190,10 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, HTML, "text/html; charset=utf-8", extra)
             if u.path == "/wecken":
                 return self.send(200, WECKEN_HTML, "text/html; charset=utf-8")
+            if u.path == "/pcsteuerung":
+                return self.send(200, PCSTEUERUNG_HTML, "text/html; charset=utf-8")
+            if u.path == "/api/pcs":
+                return self.send(200, json.dumps({"pcs": pcs_liste()}))
             if u.path == "/api/wol":
                 return self.send(200, json.dumps({"pcs": wol_list(), "gefunden": wol_gefunden()}))
             if u.path == "/api/neu":
@@ -2131,6 +2287,10 @@ class H(BaseHTTPRequestHandler):
                         save_reg()
             elif u.path == "/api/wol":
                 wol_action(b)
+            elif u.path == "/api/pcs":
+                pcs_action(b)
+            elif u.path == "/api/pcs/call":
+                return self.send(200, json.dumps(pcs_call(str(b.get("id", "")), str(b.get("pfad", "")), b.get("body"))))
             elif u.path == "/api/wohnung":                   # Grundriss + Markierungen speichern
                 if isinstance(b, dict) and isinstance(b.get("rooms"), list) and len(json.dumps(b)) < 200000:
                     with open(os.path.join(DATA_DIR, "wohnung.json"), "w", encoding="utf-8") as f:
@@ -2329,7 +2489,7 @@ def funk_loop():
 
 def start_engine():
     funk_init()
-    for fn in (monitor_loop, traffic_loop, discover_loop, fast_new_loop, funk_loop):
+    for fn in (monitor_loop, traffic_loop, discover_loop, fast_new_loop, funk_loop, pcs_loop):
         threading.Thread(target=fn, daemon=True).start()
 
 

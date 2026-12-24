@@ -21,9 +21,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Pakete installieren
-        run: python -m pip install --upgrade pyinstaller customtkinter pystray pillow bleak
+        run: python -m pip install --upgrade pyinstaller customtkinter pystray pillow bleak psutil pythonnet
       - name: Selbsttest (Module laden)
-        run: python -c "import monitor_core, sounds, gui_kit, funk, ip_monitor; print('Version', monitor_core.VERSION)"
+        run: python -c "import monitor_core, sounds, gui_kit, funk, ip_monitor, pc_steuerung; print('Version', monitor_core.VERSION)"
       - name: Pfad der Designdateien merken
         run: echo "CTK_ASSETS=$(python tools/ctk_assets.py)" >> $env:GITHUB_ENV
       - name: Programm bauen (PyInstaller)
@@ -33,6 +33,26 @@ jobs:
           --add-data "icon.ico;." --add-data "$env:CTK_ASSETS;customtkinter/assets" --clean ip_monitor.py
       - name: Pruefen, ob die Designdateien im Programm stecken
         run: python tools/check_exe.py dist/IP-Monitor.exe
+      - name: Sensor-Bibliothek fuer PC Steuerung holen (LibreHardwareMonitor, MPL-2.0)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force lhm | Out-Null
+          nuget install LibreHardwareMonitorLib -Version 0.9.6 -OutputDirectory pk -NonInteractive -DependencyVersion Highest
+          foreach ($d in Get-ChildItem pk -Directory) {
+            foreach ($f in 'net472','net471','net462','net461','net46','net45','netstandard2.0') {
+              $p = Join-Path $d.FullName "lib\$f"
+              if (Test-Path $p) { Copy-Item "$p\*.dll" lhm -Force; break }
+            }
+          }
+          Get-ChildItem lhm | Select-Object Name, Length
+      - name: Sensor-Bibliothek laden (Test)
+        continue-on-error: true
+        run: python pc_steuerung.py --test
+      - name: PC Steuerung bauen (PyInstaller)
+        run: |
+          New-Item -ItemType Directory -Force lhm | Out-Null
+          python -m PyInstaller --onefile --noconsole --name PC-Steuerung --icon icon.ico --add-data "lhm;lhm" --collect-all pythonnet --collect-all clr_loader --hidden-import clr --clean pc_steuerung.py
       - name: Installer bauen (Inno Setup)
         run: |
           choco install innosetup -y --no-progress
@@ -42,6 +62,7 @@ jobs:
           name: windows
           path: |
             dist/IP-Monitor.exe
+            dist/PC-Steuerung.exe
             dist/IP-Monitor-Setup.exe
 
   nas:
