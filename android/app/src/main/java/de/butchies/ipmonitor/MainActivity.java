@@ -575,7 +575,7 @@ public class MainActivity extends Activity {
     /** Die Seiten kommen immer in der neuesten Fassung vom Server (damit die App nach Server-Updates nicht veraltet);
      *  ohne Verbindung die zuletzt geladene Fassung, sonst die in der App eingebaute. */
     private byte[] freshPage(String f, String path) {
-        String marker = f.equals("index.html") ? "id=\"setbtn\"" : f.equals("m.html") ? "id=\"mbtn\"" : "id=\"sv\"";
+        String marker = f.equals("index.html") ? "id=\"setbtn\"" : f.equals("m.html") ? "id=\"mbtn\"" : f.equals("wecken.html") ? "id=\"nm\"" : "id=\"sv\"";
         java.io.File cache = new java.io.File(getFilesDir(), "page_" + f);
         try {
             if (!baseUrl.isEmpty()) {
