@@ -27,6 +27,20 @@ DATA = os.path.join(os.environ.get("ProgramData", os.path.expanduser("~")), "PC-
     else os.path.join(os.path.expanduser("~"), ".pc-steuerung")
 CFG_PATH = os.path.join(DATA, "config.json")
 LOCK = threading.RLock()
+LOGF = os.path.join(DATA, "log.txt")
+
+
+def plog(t):
+    """Kleines Protokoll (C:\\ProgramData\\PC-Steuerung\\log.txt), damit Fehler nachvollziehbar sind."""
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        if os.path.exists(LOGF) and os.path.getsize(LOGF) > 300000:
+            os.replace(LOGF, LOGF + ".alt")
+        with open(LOGF, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%d.%m.%Y %H:%M:%S  ") + str(t) + "\n")
+    except Exception:
+        pass
+
 STOP = threading.Event()
 
 DEFAULT = {
@@ -88,6 +102,17 @@ def lhm_start():
     if not NT:
         LHM["fehler"] = "nur unter Windows"
         return
+    flag = os.path.join(DATA, "lhm_start.flag")
+    if os.path.exists(flag):
+        LHM["fehler"] = "Der Sensor-Treiber hat beim letzten Start das Programm beendet und ist abgeschaltet. Zum erneuten Versuch die Datei lhm_start.flag in C:\\ProgramData\\PC-Steuerung löschen."
+        plog("Sensoren abgeschaltet: " + LHM["fehler"])
+        return
+    try:
+        with open(flag, "w") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+    plog("Sensor-Bibliothek wird geladen")
     try:
         base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
         d = os.path.join(base, "lhm")
@@ -111,8 +136,14 @@ def lhm_start():
         LHM["computer"] = c
         LHM["ok"] = True
         atexit.register(luefter_alle_auto)
+        plog("Sensoren bereit")
     except Exception as e:
         LHM["fehler"] = ("%s: %s" % (type(e).__name__, e))[:300]
+        plog("Sensoren Fehler: " + LHM["fehler"])
+    try:
+        os.remove(flag)
+    except OSError:
+        pass
 
 
 def _walk(hw):
@@ -199,6 +230,20 @@ def luefter_alle_auto():
             pass
 
 
+def auto_einrichten(sens):
+    """Erster Start: alle steuerbaren Luefter bekommen selbst eine ruhige, sichere Kurve (Quelle je nach Bauteil)."""
+    if cfg.get("auto_fertig") or not sens["steuer"]:
+        return
+    with LOCK:
+        for sc in sens["steuer"]:
+            if sc["id"] not in cfg["luefter"]:
+                cfg["luefter"][sc["id"]] = {"modus": "kurve", "fest": 50, "quelle": "gpu" if sc["hwtyp"].startswith("Gpu") else "cpu",
+                                            "kurve": [[40, 30], [55, 40], [65, 55], [75, 75], [85, 100]]}
+        cfg["auto_fertig"] = True
+        save_cfg()
+    plog("Automatisch eingerichtet: %d Lüftersteuerung(en) mit Kurve" % len(sens["steuer"]))
+
+
 def luefter_regeln(sens):
     """Setzt die Luefter nach Modus. Sicherheit: bei Notfall-Temperatur immer 100 %, ohne Messwert -> Automatik des Mainboards."""
     ctl = LHM["controls"]
@@ -250,6 +295,7 @@ def messen():
     _net.update(t=now, rx=n.bytes_recv, tx=n.bytes_sent)
     sens = lhm_lesen()
     if LHM["ok"]:
+        auto_einrichten(sens)
         luefter_regeln(sens)
     cput = temp_quelle(sens, "cpu")
     gput = temp_quelle(sens, "gpu")
@@ -534,6 +580,40 @@ def aufloesung_setzen(b):
 FAILS = {}
 
 
+PAIR = {"busy": False, "t": 0}
+
+
+def frage_erlauben(ip):
+    if not NT:
+        return False
+    import ctypes
+    text = "Ein Gerät im Heimnetz (%s) möchte sich mit der PC Steuerung verbinden (IP Monitor).\n\nDamit kann es Temperaturen sehen, Lüfter einstellen und den PC steuern.\n\nNur erlauben, wenn du das gerade selbst gestartet hast!" % ip
+    return ctypes.windll.user32.MessageBoxW(0, text, "PC Steuerung: Verbinden?", 0x4 | 0x20 | 0x40000) == 6      # Ja-Nein, Fragezeichen, immer oben
+
+
+def koppeln(ip):
+    if PAIR["busy"] or time.time() - PAIR["t"] < 10:
+        raise RuntimeError("Gerade beschäftigt, bitte in 10 Sekunden noch einmal")
+    PAIR["busy"] = True
+    try:
+        ok = frage_erlauben(ip)
+    finally:
+        PAIR["busy"] = False
+        PAIR["t"] = time.time()
+    if not ok:
+        raise RuntimeError("Am PC wurde nicht erlaubt")
+    plog("Gekoppelt mit " + ip)
+    return {"token": cfg["token"], "name": cfg["name"], "port": cfg["port"]}
+
+
+class Srv(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        import traceback
+        plog("Fehler bei Anfrage von %s: %s" % (client_address[0], traceback.format_exc()[-600:]))
+
+
 def lokale_seite():
     """Die Steuerungsseite (gleiche wie in IP Monitor), hier direkt am PC: ohne PC-Liste, mit dem Code aus dem Link."""
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -545,6 +625,7 @@ def lokale_seite():
     ueber = r"""
 const TOK=(new URLSearchParams(location.search).get('t'))||sessionStorage.getItem('pct')||'';sessionStorage.setItem('pct',TOK);
 async function api(path,body){try{const r=await fetch(path,{method:body===undefined||body===null?'GET':'POST',headers:{'X-Token':TOK},body:body===undefined||body===null?undefined:JSON.stringify(body)});return await r.json()}catch(e){return{fehler:'Keine Verbindung zum Programm'}}}
+async function suche(){}
 async function loadPcs(){PCS=[{id:'local',name:''}];SEL='local';$('#chips').innerHTML='';poll()}
 document.querySelector('a.zur').style.display='none';$('#main').insertAdjacentHTML('beforebegin','<div class="c"><h2>Für IP Monitor (Handy/Server)</h2><div class="s">Dort unter „PC Steuerung → PC hinzufügen“ eintragen:</div><div class="row"><span>IP-Adresse</span><b>__IP__</b></div><div class="row"><span>Anschluss (Port)</span><b>__PORT__</b></div><div class="row"><span>Zugangscode</span><b>'+TOK+'</b></div></div>');document.querySelector('#add').closest('.c').style.display='none';document.title='PC Steuerung';
 loadPcs();
@@ -608,6 +689,11 @@ class H(BaseHTTPRequestHandler):
         self.send(404, json.dumps({"fehler": "unbekannt"}))
 
     def do_POST(self):
+        if urllib.parse.urlparse(self.path).path == "/api/koppeln":
+            try:
+                return self.send(200, json.dumps(koppeln(self.client_address[0])))
+            except Exception as e:
+                return self.send(403, json.dumps({"fehler": str(e)[:200]}))
         if not self.auth():
             return self.send(401, json.dumps({"fehler": "Zugangscode falsch"}))
         p = urllib.parse.urlparse(self.path).path
@@ -702,7 +788,7 @@ def main():
             lokale_ip(), cfg["port"], cfg["token"], CFG_PATH)
         if NT:
             try:
-                subprocess.run(["clip"], input=cfg["token"].encode("utf-16"), creationflags=0x08000000, check=False)
+                subprocess.run(["clip"], input=cfg["token"].encode("ascii"), creationflags=0x08000000, check=False)
                 t += "\n\n(Der Zugangscode wurde in die Zwischenablage kopiert.)"
             except Exception:
                 pass
@@ -718,31 +804,31 @@ def main():
             print(CFG_PATH)
         return
     try:
-        srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), H)
+        srv = Srv(("0.0.0.0", int(cfg["port"])), H)
     except OSError:
         if "--still" not in sys.argv:
             oeffnen()   # laeuft schon: Programmfenster oeffnen
         return
-    lhm_start()
+    plog("Start Version " + VERSION)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()      # zuerst erreichbar, auch wenn die Sensoren haengen
+    threading.Thread(target=lhm_start, daemon=True).start()
     threading.Thread(target=mess_schleife, daemon=True).start()
     if "--still" not in sys.argv and "--test" not in sys.argv:
-        threading.Timer(2.5, oeffnen).start()      # von Hand gestartet: Fenster gleich zeigen
+        threading.Timer(1.5, oeffnen).start()      # von Hand gestartet: Fenster gleich zeigen
     if "--test" in sys.argv:
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        time.sleep(6)
+        time.sleep(8)
         print("SENSOREN:", STATUS.get("sensoren"), "| FEHLER:", STATUS.get("sensor_fehler"), "| Temperaturen:", len(STATUS.get("temps", [])), "| Luefter:", len(STATUS.get("luefter", [])), "| Steuerungen:", len(STATUS.get("steuer", [])))
         return
     if NT:
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             tray(srv)
             return
-        except Exception:
-            pass
+        except Exception as e:
+            plog("Symbol bei der Uhr nicht moeglich: %s" % e)
     try:
-        srv.serve_forever()
+        while not STOP.wait(3600):
+            pass
     finally:
-        STOP.set()
         luefter_alle_auto()
 
 

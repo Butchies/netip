@@ -1699,6 +1699,8 @@ def pcs_action(b):
             cfg["pcs_ctl"] = pcs[-10:]
             save_cfg()
         return
+    if akt == "koppeln":
+        return pcs_koppeln(b.get("ip", ""), str(b.get("name", "")))
     pid = str(b.get("id", ""))
     if akt == "del":
         with LOCK:
@@ -1706,6 +1708,43 @@ def pcs_action(b):
             save_cfg()
         return
     raise RuntimeError("Unbekannte Aktion")
+
+
+def pcs_suchen():
+    """Sucht im Netz nach PCs, auf denen das Programm PC Steuerung laeuft (Antwort auf /api/ping)."""
+    with LOCK:
+        ips = {d["ip"] for d in cfg["devices"]} | {e.get("ip") for e in REG["devs"].values() if e.get("ip")}
+        schon = {p["ip"] for p in cfg.get("pcs_ctl", [])}
+    ips = sorted(i for i in ips if i and i not in schon)
+
+    def probe(ip):
+        try:
+            j = json.loads(urllib.request.urlopen("http://%s:8767/api/ping" % ip, timeout=1.5).read().decode("utf-8"))
+            return {"ip": ip, "name": str(j.get("name", ""))[:40]} if j.get("pc_steuerung") else None
+        except Exception:
+            return None
+    with cf.ThreadPoolExecutor(24) as ex:
+        return [x for x in ex.map(probe, ips) if x]
+
+
+def pcs_koppeln(ip, name=""):
+    """Fragt am PC nach (Ja/Nein-Fenster). Bei Ja kommt der Zugangscode zurueck und wird gespeichert."""
+    ip = str(ipaddress.IPv4Address(str(ip).strip()))
+    req = urllib.request.Request("http://%s:8767/api/koppeln" % ip, data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+    try:
+        j = json.loads(urllib.request.urlopen(req, timeout=75).read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            raise RuntimeError(json.loads(e.read().decode("utf-8")).get("fehler") or "Abgelehnt")
+        except ValueError:
+            raise RuntimeError("Abgelehnt")
+    except Exception:
+        raise RuntimeError("PC antwortet nicht")
+    with LOCK:
+        pcs = [p for p in cfg.get("pcs_ctl", []) if p["ip"] != ip]
+        pcs.append({"id": secrets.token_hex(4), "name": (name or j.get("name") or "PC")[:40], "ip": ip, "port": int(j.get("port", 8767)), "code": j["token"]})
+        cfg["pcs_ctl"] = pcs[-10:]
+        save_cfg()
 
 
 def pcs_loop():
@@ -1741,7 +1780,7 @@ button.w{background:#E8EEFB;color:#14213D}button.r{background:#E5484D}button.on{
 #msg{font-weight:700;min-height:22px;margin-bottom:8px}.bt{display:flex;flex-wrap:wrap;gap:8px}.chips button{margin:0 6px 6px 0}canvas{width:100%;height:120px;background:#F4F7FD;border-radius:12px}
 .cv{display:grid;grid-template-columns:1fr 1fr;gap:6px}</style></head><body><main>
 <a class="zur" href="/m">‹ Zurück</a><h1>PC Steuerung</h1><div id="msg" role="status"></div><div class="chips" id="chips"></div>
-<div id="main"></div>
+<div id="gef"></div><div id="main"></div>
 <div class="c"><h2>PC hinzufügen</h2><div class="s" style="margin-bottom:8px">Auf dem PC im Startmenü „PC Steuerung Zugangscode“ öffnen. Dort stehen IP-Adresse und Code.</div>
 <input id="nm" placeholder="Name, z. B. Haupt-PC"><input id="ip" placeholder="IP-Adresse des PCs"><input id="pt" placeholder="Anschluss (Port), meist 8767" value="8767"><input id="cd" placeholder="Zugangscode" autocomplete="off"><button id="add">Speichern</button></div>
 </main><script>
@@ -1752,6 +1791,9 @@ async function api(path,body){try{const r=await fetch('/api/pcs/call',{method:'P
 function gb(b){return b>=1e12?(b/1e12).toFixed(1)+' TB':(b/1e9).toFixed(b>=1e11?0:1)+' GB'}
 function sp(b){return b>=1e6?(b/1e6).toFixed(1)+' MB/s':(b/1e3).toFixed(0)+' kB/s'}
 function t(v){return v==null?'–':Math.round(v)+' °C'}
+async function suche(){const g=$('#gef');g.innerHTML='<div class="c s">Suche im Netz nach PCs mit „PC Steuerung“ …</div>';let j={};try{j=await (await fetch('/api/pcs/suchen')).json()}catch(e){}
+ const L=j.gefunden||[];g.innerHTML=L.length?`<div class="c"><h2>Im Netz gefunden</h2><div class="s" style="margin-bottom:8px">Auf dem PC erscheint eine Rückfrage. Dort „Ja“ antippen, dann richtet sich alles selbst ein. Kein Code nötig.</div>`+L.map(x=>`<div class="row"><span>${esc(x.name||x.ip)} <span class="s">${esc(x.ip)}</span></span><button data-kop="${esc(x.ip)}" data-n="${esc(x.name)}" style="min-height:36px">Verbinden</button></div>`).join('')+'</div>':'<div class="c s">Kein neuer PC mit „PC Steuerung“ gefunden. <button class="w" id="neusuche" style="min-height:36px;margin-left:6px">Neu suchen</button></div>'}
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='neusuche')return suche();if(b.dataset.kop){msg('Bitte am PC die Rückfrage bestätigen …');b.disabled=true;const r=await fetch('/api/pcs',{method:'POST',body:JSON.stringify({aktion:'koppeln',ip:b.dataset.kop,name:b.dataset.n})});const j=await r.json().catch(()=>({fehler:'Keine Antwort'}));if(j.fehler){b.disabled=false;return msg(j.fehler,1)}msg('Verbunden');await loadPcs();suche()}});
 async function loadPcs(){const r=await fetch('/api/pcs');const j=await r.json();PCS=j.pcs||[];if(!PCS.find(p=>p.id===SEL))SEL=PCS[0]?PCS[0].id:'';chips();poll()}
 function chips(){$('#chips').innerHTML=PCS.map(p=>`<button class="${p.id===SEL?'on':'w'}" data-id="${p.id}">${esc(p.name)}</button>`).join('')+(PCS.length?'':'<div class="c s">Noch kein PC. Unten hinzufügen.</div>')}
 $('#chips').onclick=e=>{const b=e.target.closest('button');if(!b)return;SEL=b.dataset.id;localStorage.setItem('pcsel',SEL);ST=null;chips();poll()};
@@ -1794,7 +1836,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
 document.addEventListener('input',e=>{const el=e.target;if(el.dataset&&el.dataset.fest!==undefined){clearTimeout(el._t);el._t=setTimeout(async()=>{const c=ST.steuer[+el.dataset.fest];c.fest=+el.value;const j=await api('/api/luefter',{id:c.id,modus:'fest',fest:c.fest,quelle:c.quelle,kurve:c.kurve});j.fehler?msg(j.fehler,1):msg('Lüfter '+c.fest+' %')},400)}});
 document.addEventListener('focusin',e=>{if(e.target.matches&&e.target.matches('#main input,#main select'))EDIT=true});
 document.addEventListener('focusout',e=>{if(e.target.matches&&e.target.matches('#main input,#main select'))setTimeout(()=>{if(!document.activeElement||!document.activeElement.matches('#main input,#main select'))EDIT=false},300)});
-loadPcs();
+loadPcs();suche();
 </script></body></html>"""
 
 
@@ -2194,6 +2236,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, PCSTEUERUNG_HTML, "text/html; charset=utf-8")
             if u.path == "/api/pcs":
                 return self.send(200, json.dumps({"pcs": pcs_liste()}))
+            if u.path == "/api/pcs/suchen":
+                return self.send(200, json.dumps({"gefunden": pcs_suchen()}))
             if u.path == "/api/wol":
                 return self.send(200, json.dumps({"pcs": wol_list(), "gefunden": wol_gefunden()}))
             if u.path == "/api/neu":
