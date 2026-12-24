@@ -1693,7 +1693,7 @@ def wol_action(b):
 
 
 # ---------------------------------------------------------------- PC Steuerung (zweites Programm auf dem PC)
-PCS_PFADE = ("/api/status", "/api/verlauf", "/api/prozesse", "/api/aufloesung", "/api/befehl", "/api/luefter", "/api/schwellen")
+PCS_PFADE = ("/api/bildschirm", "/api/status", "/api/verlauf", "/api/prozesse", "/api/aufloesung", "/api/befehl", "/api/luefter", "/api/schwellen")
 PCS_WARN = {}       # id -> {key: text}  (zuletzt gemeldete Warnungen)
 
 
@@ -1875,6 +1875,7 @@ async function poll(){clearTimeout(TM);if(!SEL){$('#main').innerHTML='';return}
  else{ST=s;draw()}}
  TM=setTimeout(poll,4000)}
 function draw(){const s=ST;let h='';
+ if(BSONLY){$('#main').innerHTML=bsCard();return}
  (s.warnungen||[]).forEach(w=>h+=`<div class="warn">⚠ ${esc(w.text)}</div>`);
  h+=`<div class="c"><h2>${esc(s.name)}</h2><div class="g"><div class="k"><b>${Math.round(s.cpu.last)} %</b><span>Prozessor${s.cpu.temp!=null?' · '+t(s.cpu.temp):''}</span></div><div class="k"><b>${Math.round(s.ram.prozent)} %</b><span>Arbeitsspeicher</span></div><div class="k"><b>${t(s.gpu.temp)}</b><span>Grafikkarte</span></div><div class="k"><b>${sp(s.netz.down)}</b><span>Download · Upload ${sp(s.netz.up)}</span></div></div>
  <div class="s" style="margin-top:8px">Läuft seit ${new Date(s.start*1000).toLocaleString('de-DE')}${s.akku?' · Akku '+s.akku.prozent+' %':''}</div>
@@ -1889,10 +1890,29 @@ function draw(){const s=ST;let h='';
  h+=`<div class="c"><h2>Fernbefehle</h2><div class="bt"><button class="r" data-b="herunterfahren">Herunterfahren</button><button class="r" data-b="neustart">Neustart</button><button class="w" data-b="ruhezustand">Ruhezustand</button><button class="w" data-b="standby">Standby</button><button class="w" data-b="sperren">Sperren</button><button class="w" data-b="bildschirm_aus">Bildschirm aus</button><button class="w" data-b="abbrechen">Abbrechen</button></div>
  <div class="s" style="margin:8px 0">Herunterfahren und Neustart starten nach 30 Sekunden; mit „Abbrechen“ lässt es sich noch stoppen.</div><div class="bt"><button class="w" data-b="leiser">Leiser</button><button class="w" data-b="stumm">Stumm</button><button class="w" data-b="lauter">Lauter</button></div></div>`;
  if(s.programme.length)h+=`<div class="c"><h2>Programme starten</h2><div class="bt">`+s.programme.map(p=>`<button class="w" data-start="${p.i}">${esc(p.name)}</button>`).join('')+`</div></div>`;
+ h+=bsCard();
  h+=`<div class="c"><h2>Bildschirmauflösung</h2><div class="s" style="margin-bottom:8px">Mit dem virtuellen Bildschirm kannst du die Auflösung an dein Fenster anpassen (z. B. für Chrome Remote Desktop im Vollbild).</div><button class="w" id="resl">Auflösungen laden</button><div id="resbox"></div></div>
  <div class="c"><h2>Programme auf dem PC</h2><button class="w" id="procs">Laufende Programme anzeigen</button><div id="pbox"></div></div>
  <div class="c"><h2>Warnschwellen</h2><div class="s" style="margin-bottom:8px">Warnung aufs Handy, wenn …</div>`+[['cpu_temp','Prozessor heißer als (°C)'],['gpu_temp','Grafikkarte heißer als (°C)'],['ram_prozent','Arbeitsspeicher voller als (%)'],['platte_frei_prozent','Laufwerk weniger frei als (%)'],['notfall_temp','Notfall: alle Lüfter 100 % ab (°C)']].map(([k,l])=>`<div class="s">${l}</div><input data-sw="${k}" value="${s.schwellen[k]}" inputmode="numeric">`).join('')+`<button id="swsave">Speichern</button></div>`;
  const keep=document.activeElement&&document.activeElement.dataset?document.activeElement:null;$('#main').innerHTML=h;drawCv()}
+
+const BSONLY=new URLSearchParams(location.search).get('bs')==='1';let BSJ=null,BSN=2;
+function bsCard(){const b=BSJ||{};const run=b.phase==='laeuft';
+ let h=`<div class="c"><h2>Virtueller Bildschirm: Auto-Optimierung</h2><div class="s" style="margin-bottom:8px">Der Assistent erkennt die Grafikkarte, stellt Anzahl der Monitore und 60 Hz passend ein, misst vorher und nachher die Auslastung und fragt dann: behalten oder rückgängig. Ohne Antwort in 60 Sekunden wird alles automatisch zurückgesetzt.</div>`;
+ if(b.vdd===false)h+=`<div class="warn">Virtual Display Driver nicht gefunden. Bitte zuerst den Treiber installieren.</div>`;
+ h+=`<div class="bt" style="margin-bottom:8px">${[1,2].map(n=>`<button class="${BSN===n?'on':'w'}" data-bsn="${n}">${n} Monitor${n>1?'e':''}</button>`).join('')}</div><button id="bsgo" ${run||b.phase==='warten'||b.vdd===false?'disabled':''}>${run?'Läuft …':'Optimieren'}</button>`;
+ if(b.text)h+=`<div class="s" style="margin-top:8px"><b>${esc(b.text)}</b></div>`;
+ (b.bericht||[]).forEach(x=>h+=`<div class="row"><span>${esc(x)}</span></div>`);
+ return h+'</div>'}
+function bsDlg(){let d=$('#bsdlg');const b=BSJ||{};if(b.phase!=='warten'){if(d)d.remove();return}
+ if(!d){d=document.createElement('div');d.id='bsdlg';d.style.cssText='position:fixed;inset:0;background:rgba(20,33,61,.55);display:flex;align-items:center;justify-content:center;z-index:99;padding:16px';document.body.appendChild(d)}
+ d.innerHTML=`<div class="c" style="max-width:420px;width:100%;padding:18px;text-align:center"><h2 style="font-size:17px">Läuft der Bildschirm jetzt besser?</h2><div class="s" style="margin:8px 0 12px">Neue Einstellungen aktiv. Ohne Antwort geht es in <b style="font-size:20px">${b.rest}</b> Sekunden automatisch zurück.</div><div class="bt" style="justify-content:center"><button id="bsok">Behalten</button><button class="w r" id="bsno">Rückgängig</button></div></div>`}
+async function bsPoll(){if(!SEL&&!window.LOCALPC)return;const j=await api('/api/bildschirm');if(!j.fehler){const alt=BSJ&&BSJ.phase;BSJ=j;bsDlg();if(alt!==j.phase&&ST&&!EDIT)draw()}}
+setInterval(bsPoll,1500);
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.bsn){BSN=+b.dataset.bsn;if(ST||BSONLY)draw();return}
+ if(b.id==='bsgo'){const j=await api('/api/bildschirm',{aktion:'start',anzahl:BSN});j.fehler?msg(j.fehler,1):bsPoll()}
+ if(b.id==='bsok'||b.id==='bsno'){const j=await api('/api/bildschirm',{aktion:b.id==='bsok'?'behalten':'zurueck'});j.fehler?msg(j.fehler,1):bsPoll()}});
 async function drawCv(){const cv=$('#cv');if(!cv)return;const j=await api('/api/verlauf');if(!j.punkte||!cv.isConnected)return;const P=j.punkte,c=cv.getContext('2d');c.clearRect(0,0,640,240);if(P.length<2)return;
  const line=(i,col,max)=>{c.beginPath();c.strokeStyle=col;c.lineWidth=3;let st=false;P.forEach((p,k)=>{if(p[i]==null)return;const x=k/(P.length-1)*640,y=236-Math.min(1,p[i]/max)*228;st?c.lineTo(x,y):(c.moveTo(x,y),st=true)});c.stroke()};line(1,'#2F6BFF',100);line(2,'#16A34A',100);line(3,'#E5484D',100)}
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||!SEL)return;
@@ -2167,7 +2187,7 @@ body.dicht .t{padding:8px 10px}body.dicht .big{font-size:32px}body.dicht .hero{m
 <section class="v" id="v-verlauf"><div class="page"><h2>Verlauf</h2><table id="lg"></table></div></section>
 <section class="v" id="v-funk"><div class="page"><h2>Funk und Bluetooth</h2><table id="fl"></table></div></section>
 <section class="v" id="v-speed"><div class="page"><h2>Geschwindigkeit</h2><div class="big" id="sp3">–</div><p class="s" id="sp4"></p><button class="btn" id="spgo">Test starten</button></div></section>
-<section class="v" id="v-wohnung"></section><section class="v" id="v-wecken"></section><section class="v" id="v-pc"></section>
+<section class="v" id="v-wohnung"></section><section class="v" id="v-wecken"></section><section class="v" id="v-pc"></section><section class="v" id="v-monitor"></section>
 <section class="v" id="v-einst"><div class="page"><h2>Aussehen</h2><div class="th" id="themes"></div>
 <h2 style="margin-top:14px">Dichte</h2><div style="display:flex;gap:6px"><button class="btn g" id="dk">Kompakt</button><button class="btn g" id="dn">Normal</button></div>
 <h2 style="margin-top:14px">Verbindung</h2><p class="s" id="info"></p></div></section>
@@ -2175,9 +2195,9 @@ body.dicht .t{padding:8px 10px}body.dicht .big{font-size:32px}body.dicht .hero{m
 <div id="dlg" role="dialog" aria-modal="true"><div class="box" id="box"></div></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const IC={home:'M3 5h18v11H3zM8 20h8M12 16v4',liste:'M4 6h16M4 12h16M4 18h16',verlauf:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',funk:'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',wohnung:'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',wecken:'M12 3v8M7 6a8 8 0 1 0 10 0',pc:'M3 5h18v11H3zM8 20h8M7 10h3M13 10h4',speed:'M4 17a8 8 0 1 1 16 0M12 17l4-6',einst:'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4'};
-const NAV=[['home','Geräte'],['liste','Alle Geräte (Liste)'],['verlauf','Verlauf'],['funk','Funk'],['wohnung','Wohnung'],['wecken','Aufwecken'],['pc','PC Steuerung'],['speed','Tempo'],['einst','Einstellungen']];
-const FRAME={wohnung:'/wohnung',wecken:'/wecken',pc:'/pcsteuerung'};
+const IC={home:'M3 5h18v11H3zM8 20h8M12 16v4',liste:'M4 6h16M4 12h16M4 18h16',verlauf:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',funk:'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',wohnung:'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',wecken:'M12 3v8M7 6a8 8 0 1 0 10 0',monitor:'M3 5h18v11H3zM8 20h8M12 16v4M9 9l2 2 4-4',pc:'M3 5h18v11H3zM8 20h8M7 10h3M13 10h4',speed:'M4 17a8 8 0 1 1 16 0M12 17l4-6',einst:'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4'};
+const NAV=[['home','Geräte'],['liste','Alle Geräte (Liste)'],['verlauf','Verlauf'],['funk','Funk'],['wohnung','Wohnung'],['wecken','Aufwecken'],['pc','PC Steuerung'],['monitor','Monitor optimieren'],['speed','Tempo'],['einst','Einstellungen']];
+const FRAME={wohnung:'/wohnung',wecken:'/wecken',pc:'/pcsteuerung',monitor:'/pcsteuerung?bs=1'};
 const THEMES=[['warm','Warm','#F2643D','#2B2118','#F3E7D3'],['blau','Blau-Weiß','#2358E8','#14213D','#DCE7FF'],['dunkel','Dunkel','#3B82F6','#0F1D40','#17254A'],['graphit','Graphit','#F5A524','#2A2E37','#262A31'],['wald','Wald','#2F7D4F','#1B2B20','#DCEBDD'],['flieder','Flieder','#7C3AED','#231A3A','#E6DCFA']];
 const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
 let S={devices:[],log:[]},F=null,PCS=[],cur='home',sel=null;
@@ -2292,6 +2312,7 @@ const G=[{id:'start',t:'Übersicht',i:IC.home,go:'/m'},
  {id:'funk',t:'Funk-Umgebung',i:IC.wifi,k:[['WLAN-Netze',A+'#funkcard'],['Bluetooth-Geräte',A+'#funkcard'],['Wohnung (Grundriss)','/wohnung']]},
  {id:'wake',t:'PC aufwecken',i:'M12 3v8M7 6a8 8 0 1 0 10 0',go:'/wecken'},
  {id:'pcs',t:'PC Steuerung',i:'M3 5h18v11H3zM8 20h8M12 16v4M7 10h3M13 10h4',go:'/pcsteuerung'},
+ {id:'mon',t:'Monitor optimieren',i:'M3 5h18v11H3zM8 20h8M12 16v4M9 9l2 2 4-4',go:'/pcsteuerung?bs=1'},
  {id:'traffic',t:'Datenverkehr',i:IC.bars,go:A+'#trf'},
  {id:'speed',t:'Geschwindigkeit (Up/Download)',i:IC.bars,go:'js:spd'},
  {id:'set',t:'Einstellungen',i:IC.set,k:[['Töne und Priorität',A+'&open=set#setcard'],['Meldungen (Push)',A+'&open=set#setcard'],['NAS: Zuhause / Unterwegs','js:app'],['Fingerabdruck beim Start an/aus','js:bio'],['Server aktualisieren','js:upd']]}];

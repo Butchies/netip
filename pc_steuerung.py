@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import platform
+import re
 import secrets
 import socket
 import subprocess
@@ -665,6 +666,208 @@ def koppeln(ip):
     return {"token": cfg["token"], "name": cfg["name"], "port": cfg["port"]}
 
 
+# ---------------------------------------------------------------- Virtueller Bildschirm: Auto-Optimierung mit Rueckfrage (60 s, sonst zurueck)
+VDD_XML = r"C:\VirtualDisplayDriver\vdd_settings.xml"
+BS_OFFEN = os.path.join(DATA, "bildschirm_offen.json")
+BS = {"phase": "bereit", "text": "", "frist": 0, "bericht": [], "vorher": None, "nachher": None, "backup": ""}
+BS_LOCK = threading.Lock()
+BS_FRIST = 60
+
+
+def _ps(cmd, timeout=60):
+    kw = {"creationflags": 0x08000000} if NT else {}
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd], capture_output=True, text=True,
+                       timeout=timeout, encoding="utf-8", errors="replace", **kw)
+    return (r.stdout or "").strip()
+
+
+def vdd_gpus():
+    """Echte Grafikkarten (ohne virtuelle/Basic) mit Namen und Speicher."""
+    try:
+        j = json.loads(_ps("Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,Status | ConvertTo-Json -Compress") or "[]")
+    except Exception:
+        return []
+    if isinstance(j, dict):
+        j = [j]
+    return [g for g in j if g.get("Name") and not re.search(r"virtual|mtt|basic|remote|parsec|idd|vdd", g["Name"], re.I)]
+
+
+def vdd_zaehle():
+    try:
+        return int(_ps("@(Get-PnpDevice -Class Monitor -PresentOnly | Where-Object { $_.Status -eq 'OK' -and (($_.InstanceId + ' ' + $_.FriendlyName + ' ' + ($_.HardwareID -join ' ')) -match 'MTT|Virtual|IDD|VDD') }).Count") or 0)
+    except Exception:
+        return -1
+
+
+def vdd_neustart():
+    _ps("$v=@(Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -match 'Virtual Display|IddSample|MTT' -or $_.InstanceId -match 'ROOT\\\\DISPLAY|MTTVDD' }); "
+        "foreach($d in $v){ Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; "
+        "Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 6", 90)
+
+
+def vdd_last(sek=6):
+    return round(psutil.cpu_percent(interval=sek), 1)
+
+
+def vdd_xml_setzen(anzahl, gpu_name):
+    import xml.etree.ElementTree as ET
+    baum = ET.parse(VDD_XML)
+    w = baum.getroot()
+
+    def kind(eltern, name):
+        e = eltern.find(name)
+        if e is None:
+            e = ET.SubElement(eltern, name)
+        return e
+    kind(kind(w, "monitors"), "count").text = str(anzahl)
+    if gpu_name:
+        kind(kind(w, "gpu"), "friendlyname").text = gpu_name
+    g = kind(w, "global")
+    for r in g.findall("g_refresh_rate"):
+        g.remove(r)
+    ET.SubElement(g, "g_refresh_rate").text = "60"
+    baum.write(VDD_XML, encoding="utf-8", xml_declaration=True)
+
+
+def bs_speichern():
+    try:
+        with open(BS_OFFEN, "w", encoding="utf-8") as f:
+            json.dump({"backup": BS["backup"], "frist": BS["frist"]}, f)
+    except OSError:
+        pass
+
+
+def bs_zurueck(auto=False):
+    with BS_LOCK:
+        bak = BS.get("backup", "")
+        if BS["phase"] != "warten" and not bak:
+            raise RuntimeError("Nichts zum Zurücksetzen")
+        if bak and os.path.exists(bak):
+            import shutil
+            shutil.copyfile(bak, VDD_XML)
+        BS["phase"] = "zurueck"
+        BS["text"] = "Automatisch zurückgesetzt (keine Eingabe in %d Sekunden)." % BS_FRIST if auto else "Zurückgesetzt."
+    try:
+        os.remove(BS_OFFEN)
+    except OSError:
+        pass
+    vdd_neustart()
+    plog("Bildschirm-Optimierung zurueckgesetzt" + (" (automatisch)" if auto else ""))
+    return BS["text"]
+
+
+def bs_timer(frist):
+    while time.time() < frist:
+        if STOP.wait(1):
+            return
+        with BS_LOCK:
+            if BS["phase"] != "warten" or BS["frist"] != frist:
+                return
+    try:
+        bs_zurueck(auto=True)
+    except Exception as e:
+        plog("Automatisches Zuruecksetzen fehlgeschlagen: %s" % e)
+
+
+def bs_start(anzahl):
+    if not NT:
+        raise RuntimeError("Nur unter Windows möglich")
+    if not os.path.exists(VDD_XML):
+        raise RuntimeError("Virtual Display Driver nicht gefunden (%s fehlt). Bitte zuerst den Treiber installieren." % VDD_XML)
+    with BS_LOCK:
+        if BS["phase"] in ("laeuft", "warten"):
+            raise RuntimeError("Läuft bereits")
+        BS.update({"phase": "laeuft", "text": "Messe die Auslastung …", "bericht": [], "vorher": None, "nachher": None})
+    threading.Thread(target=bs_arbeit, args=(max(1, min(2, int(anzahl or 2))),), daemon=True).start()
+
+
+def bs_arbeit(anzahl):
+    import shutil
+    ber = BS["bericht"]
+    try:
+        BS["vorher"] = {"cpu": vdd_last(6), "monitore": vdd_zaehle()}
+        ber.append("Vorher: Prozessor %s %%, virtuelle Monitore: %s" % (BS["vorher"]["cpu"], BS["vorher"]["monitore"]))
+        gpus = vdd_gpus()
+        gpu = max(gpus, key=lambda g: g.get("AdapterRAM") or 0)["Name"] if gpus else ""
+        ber.append("Grafikkarte erkannt: " + (gpu or "keine – Treiber wählt selbst"))
+        bak = VDD_XML + ".vorher-" + time.strftime("%Y%m%d-%H%M%S")
+        shutil.copyfile(VDD_XML, bak)
+        BS["backup"] = bak
+        BS["text"] = "Stelle ein …"
+        vdd_xml_setzen(anzahl, gpu)
+        ber.append("Eingestellt: %d virtuelle(r) Monitor(e), nur 60 Hz, feste Grafikkarte" % anzahl)
+        vdd_neustart()
+        BS["text"] = "Messe nach der Änderung …"
+        BS["nachher"] = {"cpu": vdd_last(6), "monitore": vdd_zaehle()}
+        ber.append("Nachher: Prozessor %s %%, virtuelle Monitore: %s" % (BS["nachher"]["cpu"], BS["nachher"]["monitore"]))
+        if BS["nachher"]["monitore"] != anzahl and BS["nachher"]["monitore"] >= 0:
+            ber.append("Hinweis: erkannt wurden %s statt %d Monitoren" % (BS["nachher"]["monitore"], anzahl))
+        with BS_LOCK:
+            BS["frist"] = time.time() + BS_FRIST
+            BS["phase"] = "warten"
+            BS["text"] = "Fertig. Bitte prüfen, ob es flüssig läuft."
+            frist = BS["frist"]
+        bs_speichern()
+        threading.Thread(target=bs_timer, args=(frist,), daemon=True).start()
+    except Exception as e:
+        ber.append("Fehler: %s" % str(e)[:200])
+        try:
+            if BS.get("backup") and os.path.exists(BS["backup"]):
+                shutil.copyfile(BS["backup"], VDD_XML)
+                vdd_neustart()
+                ber.append("Einstellungen wurden zurückgesetzt.")
+        except Exception:
+            pass
+        with BS_LOCK:
+            BS["phase"] = "fehler"
+            BS["text"] = "Fehlgeschlagen."
+
+
+def bs_aufraeumen():
+    """Beim Programmstart: war eine Optimierung offen (Programm beendet?), wird sie zurueckgesetzt."""
+    try:
+        with open(BS_OFFEN, encoding="utf-8") as f:
+            o = json.load(f)
+    except Exception:
+        return
+    BS["backup"] = o.get("backup", "")
+    try:
+        bs_zurueck(auto=True)
+    except Exception:
+        pass
+
+
+def bildschirm_status():
+    with BS_LOCK:
+        d = dict(BS)
+    d["rest"] = max(0, int(d["frist"] - time.time())) if d["phase"] == "warten" else 0
+    d["vdd"] = os.path.exists(VDD_XML) if NT else False
+    d.pop("backup", None)
+    return d
+
+
+def bildschirm_aktion(b):
+    a = str(b.get("aktion", ""))
+    if a == "start":
+        bs_start(b.get("anzahl", 2))
+        return {"ok": True}
+    if a == "behalten":
+        with BS_LOCK:
+            if BS["phase"] != "warten":
+                raise RuntimeError("Nichts zu bestätigen")
+            BS["phase"] = "fertig"
+            BS["text"] = "Behalten. Die neuen Einstellungen bleiben."
+        try:
+            os.remove(BS_OFFEN)
+        except OSError:
+            pass
+        return {"ok": True}
+    if a == "zurueck":
+        bs_zurueck()
+        return {"ok": True}
+    raise RuntimeError("Unbekannte Aktion")
+
+
 class Srv(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -738,6 +941,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(s, default=str))
             if p == "/api/verlauf":
                 return self.send(200, json.dumps({"punkte": HIST[-360:]}))
+        if p == "/api/bildschirm":
+            return self.send(200, json.dumps(bildschirm_status()))
         if p == "/api/aufloesung":
             try:
                 return self.send(200, json.dumps(aufloesung_liste()))
@@ -759,6 +964,8 @@ class H(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
             b = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
+            if p == "/api/bildschirm":
+                return self.send(200, json.dumps(bildschirm_aktion(b)))
             if p == "/api/befehl":
                 return self.send(200, json.dumps({"ok": True, "text": befehl(b)}))
             if p == "/api/luefter":
@@ -872,6 +1079,7 @@ def main():
     plog("Start Version " + VERSION)
     threading.Thread(target=srv.serve_forever, daemon=True).start()      # zuerst erreichbar, auch wenn die Sensoren haengen
     threading.Thread(target=lhm_start, daemon=True).start()
+    threading.Thread(target=bs_aufraeumen, daemon=True).start()
     threading.Thread(target=mess_schleife, daemon=True).start()
     if "--still" not in sys.argv and "--test" not in sys.argv:
         threading.Timer(1.5, oeffnen).start()      # von Hand gestartet: Fenster gleich zeigen
