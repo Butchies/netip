@@ -65,7 +65,8 @@ jobs:
       - name: PC Steuerung bauen (PyInstaller)
         run: |
           New-Item -ItemType Directory -Force lhm | Out-Null
-          python -m PyInstaller --onefile --noconsole --name PC-Steuerung --icon icon.ico --add-data "lhm;lhm" --collect-all pythonnet --collect-all clr_loader --hidden-import clr --clean pc_steuerung.py
+          python -c "import monitor_core; open('pcs_page.html','w',encoding='utf-8').write(monitor_core.PCSTEUERUNG_HTML)"
+          python -m PyInstaller --onefile --noconsole --name PC-Steuerung --icon icon.ico --add-data "lhm;lhm" --add-data "pcs_page.html;." --hidden-import pystray._win32 --hidden-import PIL._tkinter_finder --collect-all pythonnet --collect-all clr_loader --hidden-import clr --clean pc_steuerung.py
       - name: Installer bauen (Inno Setup)
         run: |
           choco install innosetup -y --no-progress

@@ -49,6 +49,7 @@ Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion; Component
 [Icons]
 Name: "{autoprograms}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"
 Name: "{autoprograms}\IP Monitor Mini"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--mini"
+Name: "{autoprograms}\PC Steuerung öffnen"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--oeffnen"; Components: pcsteuerung
 Name: "{autoprograms}\PC Steuerung Zugangscode"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--code"; Components: pcsteuerung
 Name: "{autoprograms}\PC Steuerung Einstellungen (Programme, Datei)"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--config"; Components: pcsteuerung
 Name: "{autoprograms}\IP Monitor deinstallieren"; Filename: "{uninstallexe}"

@@ -534,6 +534,25 @@ def aufloesung_setzen(b):
 FAILS = {}
 
 
+def lokale_seite():
+    """Die Steuerungsseite (gleiche wie in IP Monitor), hier direkt am PC: ohne PC-Liste, mit dem Code aus dem Link."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    try:
+        with open(os.path.join(base, "pcs_page.html"), encoding="utf-8") as f:
+            h = f.read()
+    except OSError:
+        return "<meta charset=utf-8><body style='font-family:sans-serif;padding:20px'>Die Oberfläche fehlt im Programm. Bitte IP Monitor verwenden (Menü → PC Steuerung)."
+    ueber = r"""
+const TOK=(new URLSearchParams(location.search).get('t'))||sessionStorage.getItem('pct')||'';sessionStorage.setItem('pct',TOK);
+async function api(path,body){try{const r=await fetch(path,{method:body===undefined||body===null?'GET':'POST',headers:{'X-Token':TOK},body:body===undefined||body===null?undefined:JSON.stringify(body)});return await r.json()}catch(e){return{fehler:'Keine Verbindung zum Programm'}}}
+async function loadPcs(){PCS=[{id:'local',name:''}];SEL='local';$('#chips').innerHTML='';poll()}
+document.querySelector('a.zur').style.display='none';document.querySelector('#add').closest('.c').style.display='none';document.title='PC Steuerung';
+loadPcs();
+"""
+    i = h.rindex("loadPcs();")
+    return h[:i] + ueber + h[i + len("loadPcs();"):]
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "PCSteuerung"
 
@@ -565,6 +584,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = urllib.parse.urlparse(self.path).path
+        if p in ("/", "/index.html"):
+            return self.send(200, lokale_seite(), "text/html; charset=utf-8")
         if p == "/api/ping":
             return self.send(200, json.dumps({"pc_steuerung": True, "version": VERSION, "name": cfg["name"]}))
         if not self.auth():
@@ -616,6 +637,41 @@ def meldung(text, titel="PC Steuerung"):
         print(titel + ":\n" + text)
 
 
+def oeffnen():
+    import webbrowser
+    webbrowser.open("http://127.0.0.1:%d/?t=%s" % (int(cfg["port"]), cfg["token"]))
+
+
+def code_zeigen():
+    meldung("Diese Angaben trägst du in IP Monitor ein (Menü → PC Steuerung → PC hinzufügen):\n\nIP-Adresse: %s\nAnschluss (Port): %d\nZugangscode: %s" % (
+        lokale_ip(), cfg["port"], cfg["token"]))
+
+
+def tray(srv):
+    """Symbol bei der Uhr: Klick oeffnet die Steuerung im Browser."""
+    import pystray
+    from PIL import Image, ImageDraw
+    bild = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(bild)
+    d.rounded_rectangle((4, 8, 60, 44), 6, fill=(47, 107, 255, 255))
+    d.rectangle((10, 14, 54, 38), fill=(255, 255, 255, 255))
+    d.rectangle((26, 44, 38, 54), fill=(47, 107, 255, 255))
+    d.rectangle((16, 54, 48, 58), fill=(47, 107, 255, 255))
+    d.polygon([(14, 32), (22, 32), (27, 22), (33, 34), (38, 26), (50, 26), (50, 28), (39, 28), (33, 38), (27, 26), (24, 34), (14, 34)], fill=(47, 107, 255, 255))
+
+    def beenden(icon, item):
+        STOP.set()
+        luefter_alle_auto()
+        icon.stop()
+        os._exit(0)
+
+    menue = pystray.Menu(
+        pystray.MenuItem("Steuerung öffnen", lambda i, it: oeffnen(), default=True),
+        pystray.MenuItem("Zugangscode anzeigen", lambda i, it: code_zeigen()),
+        pystray.MenuItem("Beenden", beenden))
+    pystray.Icon("pc-steuerung", bild, "PC Steuerung", menue).run()
+
+
 def lokale_ip():
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -638,6 +694,9 @@ def main():
                 pass
         meldung(t)
         return
+    if "--oeffnen" in sys.argv:
+        oeffnen()
+        return
     if "--config" in sys.argv:
         if NT:
             os.startfile(CFG_PATH)
@@ -655,6 +714,13 @@ def main():
         time.sleep(6)
         print("SENSOREN:", STATUS.get("sensoren"), "| FEHLER:", STATUS.get("sensor_fehler"), "| Temperaturen:", len(STATUS.get("temps", [])), "| Luefter:", len(STATUS.get("luefter", [])), "| Steuerungen:", len(STATUS.get("steuer", [])))
         return
+    if NT:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            tray(srv)
+            return
+        except Exception:
+            pass
     try:
         srv.serve_forever()
     finally:
