@@ -38,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force lhm | Out-Null
-          nuget install LibreHardwareMonitorLib -Version 0.9.6 -OutputDirectory pk -NonInteractive -DependencyVersion Highest
+          nuget install LibreHardwareMonitorLib -Version 0.9.6 -OutputDirectory pk -NonInteractive -DependencyVersion Lowest
           $ids = 'librehardwaremonitorlib','hidsharp','system.buffers','system.codedom','system.management','system.memory','system.numerics.vectors','system.runtime.compilerservices.unsafe','system.security.accesscontrol','system.security.principal.windows','system.threading.accesscontrol','ramspdtoolkit-ndd','diskinfotoolkit','blacksharp.core'
           $roots = @("$env:USERPROFILE\.nuget\packages", (Join-Path $PWD 'pk'))
           foreach ($id in $ids) {
