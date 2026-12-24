@@ -28,9 +28,11 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Verknüpfung auf dem Desktop erstellen"; Flags: unchecked
 Name: "autostart"; Description: "IP Monitor mit Windows starten (Überwachung läuft im Hintergrund)"; Flags: unchecked
-Name: "vdd"; Description: "Virtuellen Bildschirm installieren (für einen PC ohne Monitor, richtige Auflösung). Lädt den Treiber 'Virtual Display Driver' per winget, braucht Internet und eine Admin-Bestätigung"; GroupDescription: "Optional:"; Flags: unchecked
+Name: "vdd"; Description: "Virtuellen Bildschirm installieren (für einen PC ohne Monitor, richtige Auflösung). Lädt den Treiber 'Virtual Display Driver' per winget. Eine Automatik nimmt den echten Monitor, sobald einer da ist. Braucht Internet und eine Admin-Bestätigung"; GroupDescription: "Optional:"; Flags: unchecked
 
 [Files]
+Source: "tools\monitor-auto.ps1"; DestDir: "{app}"; Flags: ignoreversion; Tasks: vdd
+Source: "tools\vdd-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion; Tasks: vdd
 Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -41,7 +43,7 @@ Name: "{autodesktop}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Tasks: deskt
 Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--tray"; Tasks: autostart
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Start-Process -FilePath winget -ArgumentList 'install --id=VirtualDrivers.Virtual-Display-Driver -e --silent --accept-package-agreements --accept-source-agreements' -Verb RunAs -Wait"""; StatusMsg: "Virtueller Bildschirm wird installiert (Admin-Bestätigung beachten) ..."; Tasks: vdd; Check: WingetVorhanden; Flags: runhidden waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Start-Process -FilePath powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File ''{app}\vdd-setup.ps1'' -Ordner ''{app}''' -Verb RunAs -Wait"""; StatusMsg: "Virtueller Bildschirm und Automatik werden eingerichtet (Admin-Bestätigung beachten) ..."; Tasks: vdd; Check: WingetVorhanden; Flags: runhidden waituntilterminated
 Filename: "{app}\IP-Monitor.exe"; Description: "IP Monitor jetzt starten"; Flags: nowait postinstall skipifsilent
 
 [Code]
