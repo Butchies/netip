@@ -39,10 +39,19 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force lhm | Out-Null
           nuget install LibreHardwareMonitorLib -Version 0.9.6 -OutputDirectory pk -NonInteractive -DependencyVersion Highest
-          foreach ($d in Get-ChildItem pk -Directory) {
-            foreach ($f in 'net472','net471','net462','net461','net46','net45','netstandard2.0') {
-              $p = Join-Path $d.FullName "lib\$f"
-              if (Test-Path $p) { Copy-Item "$p\*.dll" lhm -Force; break }
+          $ids = 'librehardwaremonitorlib','hidsharp','system.buffers','system.codedom','system.management','system.memory','system.numerics.vectors','system.runtime.compilerservices.unsafe','system.security.accesscontrol','system.security.principal.windows','system.threading.accesscontrol','ramspdtoolkit-ndd','diskinfotoolkit','blacksharp.core'
+          $roots = @("$env:USERPROFILE\.nuget\packages", (Join-Path $PWD 'pk'))
+          foreach ($id in $ids) {
+            foreach ($r in $roots) {
+              $dirs = Get-ChildItem $r -Directory -Filter "$id*" -ErrorAction SilentlyContinue | Where-Object { $_.Name.ToLower() -eq $id -or $_.Name.ToLower() -like "$id.[0-9]*" }
+              foreach ($d in $dirs) {
+                $ver = if ($d.Name.ToLower() -eq $id) { Get-ChildItem $d.FullName -Directory | Sort-Object Name | Select-Object -Last 1 } else { $d }
+                if (-not $ver) { continue }
+                foreach ($f in 'net472','net471','net462','net461','net46','net45','netstandard2.0') {
+                  $p = Join-Path $ver.FullName "lib\$f"
+                  if (Test-Path $p) { Copy-Item "$p\*.dll" lhm -Force; Write-Host "$id <- $f"; break }
+                }
+              }
             }
           }
           Get-ChildItem lhm | Select-Object Name, Length
