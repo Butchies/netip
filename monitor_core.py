@@ -1597,6 +1597,27 @@ def wol_list():
     return pcs
 
 
+def wol_gefunden():
+    """Geraete im Netz mit MAC (automatisch erkannt) fuer die Auswahl 'PC aufwecken'."""
+    with LOCK:
+        have = {p["mac"] for p in cfg.get("wol", [])}
+        namen = {d["ip"]: d.get("name", "") for d in cfg["devices"]}
+        devs = [dict(e) for e in REG["devs"].values() if e.get("mac") and norm_mac(e["mac"]) not in have]
+    for e in devs:
+        e["mac"] = norm_mac(e["mac"])
+    with cf.ThreadPoolExecutor(12) as ex:
+        ms = list(ex.map(lambda e: quick_ping(e["ip"]), devs))
+    out = []
+    for e, m in zip(devs, ms):
+        nm = namen.get(e["ip"]) or e.get("name") or ""
+        sc = e.get("scan") or {}
+        pc = bool(re.search(r"desktop|laptop|notebook|\bpc\b|win|computer", nm + " " + " ".join(map(str, sc.get("typ", []))), re.I)) \
+            or any(x in sc.get("ports", []) for x in ("3389", "445", "135"))
+        out.append({"name": nm or e["ip"], "ip": e["ip"], "mac": e["mac"], "online": m is not None, "pc": pc})
+    out.sort(key=lambda x: (x["online"], not x["pc"], x["name"].lower()))   # ausgeschaltete PCs zuerst
+    return out
+
+
 def wol_action(b):
     akt = str(b.get("aktion", ""))
     if akt == "add":
@@ -1637,6 +1658,7 @@ button.w{background:#E8EEFB;color:#14213D}.pc{display:flex;gap:10px;align-items:
 .s{font-size:13px;color:#51607E}pre{background:#14213D;color:#fff;border-radius:12px;padding:12px;font-size:13px;white-space:pre-wrap;word-break:break-all}
 #msg{font-weight:700;min-height:22px;margin-bottom:8px}li{margin-bottom:6px}</style></head><body><main>
 <a class="zur" href="/m">‹ Zurück</a><h1>PC aufwecken</h1><div id="msg" role="status"></div><div id="list"></div>
+<div class="c"><h2>Im Netz gefunden</h2><div class="s" style="margin-bottom:8px">Der Server sucht selbst. Ausgeschaltete Geräte stehen oben, wahrscheinliche PCs sind markiert. Wähle deinen PC aus, dann speichert die App Name, MAC und IP selbst.</div><div id="found"></div><button class="w" id="rescan" style="margin-top:8px">Netz jetzt neu suchen</button></div>
 <div class="c"><h2>PC hinzufügen</h2><input id="nm" placeholder="Name, z. B. Haupt-PC"><input id="mac" placeholder="MAC-Adresse, z. B. AA:BB:CC:DD:EE:FF">
 <input id="ip" placeholder="IP-Adresse des PCs (zeigt EIN/AUS)"><button id="add">Speichern</button></div>
 <div class="c"><h2>Kann mein PC geweckt werden?</h2><div class="s">Am PC, der geweckt werden soll, PowerShell als Administrator öffnen. Zum Prüfen:</div>
@@ -1648,9 +1670,12 @@ powercfg /a</pre><div class="s"><b>Enabled</b> = an, <b>Disabled</b> = vorhanden
 <li>Klappt es nicht: im Geräte-Manager beim Adapter unter „Erweitert“ und „Energieverwaltung“ das Aufwecken erlauben.</li></ul></div></main><script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){try{const r=await fetch('/api/wol'),j=await r.json();if(!r.ok||!j.pcs)throw 0;
+ $('#found').innerHTML=(j.gefunden||[]).map(g=>`<div class="pc" style="padding:8px 0;border-top:1px solid #EEF2FA"><div><b>${esc(g.name)}</b>${g.pc?' <span class="s">· wahrscheinlich PC</span>':''} · ${g.online?'<span style="color:#1E9E5C">EIN</span>':'<span style="color:#e5384a">AUS</span>'}<div class="s">${esc(g.mac)} ${esc(g.ip)}</div></div><button data-g="1" data-n="${esc(g.name)}" data-m="${esc(g.mac)}" data-i="${esc(g.ip)}">Als PC speichern</button></div>`).join('')||'<div class="s">Noch nichts gefunden. Tippe auf „Netz jetzt neu suchen“.</div>';
  $('#list').innerHTML=j.pcs.map(p=>`<div class="c pc"><div><b>${esc(p.name)}</b>${p.status?' · '+(p.status==='EIN'?'<span style="color:#1E9E5C">EIN</span>':'<span style="color:#e5384a">AUS</span>'):''}<div class="s">${esc(p.mac)} ${esc(p.ip)}</div></div><button data-a="wake" data-m="${esc(p.mac)}">Aufwecken</button><button class="w" data-a="del" data-m="${esc(p.mac)}">Löschen</button></div>`).join('')||'<div class="c s">Noch kein PC eingetragen.</div>'}catch(e){$('#msg').textContent='Server nicht erreichbar oder noch nicht aktualisiert.'}}
 async function act(b){try{const r=await fetch('/api/wol',{method:'POST',body:JSON.stringify(b)}),j=await r.json();if(!r.ok||j.fehler)throw j.fehler||'Fehlgeschlagen';
  $('#msg').textContent=b.aktion==='wake'?'Aufweckpaket gesendet. Das Aufwachen kann bis zu einer Minute dauern.':'Gespeichert';load();return true}catch(e){$('#msg').textContent=e}}
+$('#found').onclick=e=>{const b=e.target.closest('[data-g]');if(b)act({aktion:'add',name:b.dataset.n,mac:b.dataset.m,ip:b.dataset.i})};
+$('#rescan').onclick=async()=>{$('#msg').textContent='Suche läuft …';try{await fetch('/api/discover',{method:'POST',body:'{}'})}catch(e){}setTimeout(()=>{load();$('#msg').textContent=''},6000)};
 $('#list').onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;if(b.dataset.a==='del'&&!confirm('PC wirklich löschen?'))return;act({aktion:b.dataset.a,mac:b.dataset.m})};
 $('#add').onclick=async()=>{if(await act({aktion:'add',name:$('#nm').value,mac:$('#mac').value,ip:$('#ip').value}))['#nm','#mac','#ip'].forEach(s=>$(s).value='')};
 load();setInterval(load,8000);
@@ -2014,7 +2039,7 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/wecken":
                 return self.send(200, WECKEN_HTML, "text/html; charset=utf-8")
             if u.path == "/api/wol":
-                return self.send(200, json.dumps({"pcs": wol_list()}))
+                return self.send(200, json.dumps({"pcs": wol_list(), "gefunden": wol_gefunden()}))
             if u.path == "/api/neu":
                 return self.send(200, json.dumps({"liste": neu_list()}))
             if u.path == "/api/settings":
