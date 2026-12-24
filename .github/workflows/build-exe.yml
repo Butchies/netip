@@ -55,9 +55,8 @@ jobs:
             }
           }
           $all = Get-ChildItem "$env:USERPROFILE\.nuget\packages\librehardwaremonitorlib" -Recurse -Filter *.dll -ErrorAction SilentlyContinue
-          $all | ForEach-Object { Write-Host "LHM gefunden: $($_.FullName)" }
-          $pick = $all | Where-Object { $_.FullName -match 'net472' } | Select-Object -First 1
-          if (-not $pick) { $pick = $all | Where-Object { $_.FullName -match 'netstandard2' } | Select-Object -First 1 }
+          $pick = $all | Where-Object { $_.FullName -match 'win-x64.lib.net472' } | Select-Object -First 1
+          if (-not $pick) { $pick = $all | Where-Object { $_.FullName -match 'win-x64.lib.netstandard2' } | Select-Object -First 1 }
           if ($pick) { Copy-Item $pick.FullName lhm -Force; Write-Host "LHM kopiert: $($pick.FullName)" }
           Get-ChildItem lhm | Select-Object Name, Length
       - name: Sensor-Bibliothek laden (Test)
