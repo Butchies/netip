@@ -34,6 +34,11 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebChromeClient;
+import android.webkit.JsResult;
+import android.webkit.JsPromptResult;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -315,6 +320,43 @@ public class MainActivity extends Activity {
                     String path = android.net.Uri.parse(url).getPath();
                     gear.setVisibility("/".equals(path) ? View.VISIBLE : View.GONE);
                 }
+            }
+        });
+        // Ohne WebChromeClient ignoriert Android alert/confirm/prompt: dann tun "Umbenennen", "Gesehen" usw. nichts
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onJsAlert(WebView v, String url, String message, final JsResult result) {
+                new AlertDialog.Builder(MainActivity.this).setMessage(message).setCancelable(false)
+                    .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) { result.confirm(); }
+                    }).show();
+                return true;
+            }
+            @Override
+            public boolean onJsConfirm(WebView v, String url, String message, final JsResult result) {
+                new AlertDialog.Builder(MainActivity.this).setMessage(message).setCancelable(false)
+                    .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) { result.confirm(); }
+                    })
+                    .setNegativeButton("Abbrechen", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) { result.cancel(); }
+                    }).show();
+                return true;
+            }
+            @Override
+            public boolean onJsPrompt(WebView v, String url, String message, String def, final JsPromptResult result) {
+                final EditText in = new EditText(MainActivity.this);
+                in.setSingleLine(true);
+                in.setText(def == null ? "" : def);
+                in.setSelection(in.getText().length());
+                new AlertDialog.Builder(MainActivity.this).setMessage(message).setView(in).setCancelable(false)
+                    .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) { result.confirm(in.getText().toString()); }
+                    })
+                    .setNegativeButton("Abbrechen", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) { result.cancel(); }
+                    }).show();
+                return true;
             }
         });
         web.setVisibility(View.INVISIBLE);

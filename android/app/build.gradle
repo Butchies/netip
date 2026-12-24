@@ -6,8 +6,8 @@ android {
         applicationId 'de.butchies.ipmonitor'
         minSdk 24
         targetSdk 34
-        versionCode 5
-        versionName '3.0'
+        versionCode 6
+        versionName '3.1'
     }
     signingConfigs { debug { storeFile file('ipmonitor.keystore'); storePassword 'ipmonitor'; keyAlias 'ipmonitor'; keyPassword 'ipmonitor' } }
     buildTypes { release { minifyEnabled false } }
