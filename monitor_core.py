@@ -2037,6 +2037,112 @@ fetch('/api/wohnung').then(r=>r.json()).then(j=>{P=j&&j.rooms?j:{...JSON.parse(J
 function pf(){fetch('/api/funk').then(r=>r.json()).then(j=>{F=j.dev||[];DEV=F;CFG=j.cfg||{};for(const t of['ble','wlan']){const qt=Math.max(0,...Object.values(j.quellen||{}).filter(q=>(q.arten||[]).includes(t)).map(q=>q.zeit||0));if(SCT[t]!==null&&qt>SCT[t]){SW0[t]=Date.now();LASTSCAN[t]=Date.now();retarget(t)}SCT[t]=Math.max(SCT[t]||0,qt)}const nowIn=new Set(F.filter(f=>f.in_range).map(f=>f.key));if(seen)nowIn.forEach(k=>{if(!seen.has(k)&&P.marks.some(m=>m.key===k))found[k]=Date.now()});seen=nowIn;calib();let ch=false;for(const f of F){if((f.watch||f.neu)&&!P.marks.some(m=>m.key===f.key)){P.marks.push({kind:f.typ==='wlan'?'wlan':'ble',key:f.key,label:f.anzeige||f.key,auto:true});ch=true}}for(const m of P.marks){const ff=F.find(y=>y.key===m.key);if(ff&&ff.anzeige&&m.label!==ff.anzeige&&(m.kind==='ble'||m.kind==='wlan')){m.label=ff.anzeige;ch=true}if(m.kind==='ble'&&!m.pin&&!m.lgdone&&/(^|[^a-z])lg([^a-z]|$)|webos/i.test(m.label||'')){const f=F.find(y=>y.key===m.key),[mx,my]=mpos(m,f);if(mx!=null){m.x=+mx.toFixed(2);m.y=+my.toFixed(2);m.pin=true;m.lgdone=true;delete m.ang;delete m.da;ch=true}}}if(j.dev){const keep=P.marks.filter(m=>!((m.kind==='ble'||m.kind==='wlan')&&m.key&&!m.pin&&!F.some(f=>f.key===m.key)));if(keep.length!==P.marks.length){P.marks=keep;ch=true}}if(ch){calib();save()}lists();wlist();draw()}).catch(()=>{});fetch('/api/state').then(r=>r.json()).then(j=>{SD=(j.devices||[]).slice().sort((a,b)=>(a.status!=='AUS')-(b.status!=='AUS')||String(a.name||a.ip).localeCompare(String(b.name||b.ip)));wlist()}).catch(()=>{})}pf();setInterval(pf,5000);
 </script></body></html>"""
 
+DESKTOP_HTML = r"""<!doctype html><html lang="de" data-theme="warm"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/icon.png"><title>IP Monitor</title>
+<style>
+:root{--bg:#FBF6EE;--card:#fff;--ink:#2B2118;--mut:#7A6A5C;--line:#EFE6D8;--acc:#F2643D;--accfg:#fff;--on:#4C9A5F;--onbg:#E8F3EA;--off:#F2643D;--offbg:#FCE6DF;--h1:#F2643D;--h1fg:#fff;--h2:#2B2118;--h2fg:#FBF6EE;--h3:#F3E7D3;--h3fg:#2B2118;--num:Georgia,serif;--r:18px}
+[data-theme=blau]{--bg:#EAF0FB;--card:#fff;--ink:#14213D;--mut:#5B6B8C;--line:#E3EAF6;--acc:#2358E8;--accfg:#fff;--on:#16A34A;--onbg:#E3F6EC;--off:#E5484D;--offbg:#FDECEC;--h1:#2358E8;--h1fg:#fff;--h2:#14213D;--h2fg:#fff;--h3:#DCE7FF;--h3fg:#14213D;--num:"Segoe UI",system-ui,sans-serif}
+[data-theme=dunkel]{--bg:#0B1630;--card:#13224A;--ink:#E8EEFB;--mut:#8EA0C6;--line:#1E315F;--acc:#3B82F6;--accfg:#fff;--on:#34D399;--onbg:#12331F;--off:#FB7185;--offbg:#3A1620;--h1:#2358E8;--h1fg:#fff;--h2:#0F1D40;--h2fg:#E8EEFB;--h3:#17254A;--h3fg:#E8EEFB;--num:"Segoe UI",system-ui,sans-serif}
+[data-theme=graphit]{--bg:#16181D;--card:#1F2229;--ink:#E6E8EC;--mut:#8B93A1;--line:#2B2F38;--acc:#F5A524;--accfg:#16181D;--on:#3FA66B;--onbg:#17301F;--off:#E5534B;--offbg:#3A1D1B;--h1:#F5A524;--h1fg:#16181D;--h2:#2A2E37;--h2fg:#E6E8EC;--h3:#262A31;--h3fg:#E6E8EC;--num:"Segoe UI",system-ui,sans-serif}
+[data-theme=wald]{--bg:#EEF3EC;--card:#fff;--ink:#1B2B20;--mut:#5E7366;--line:#E1EBE2;--acc:#2F7D4F;--accfg:#fff;--on:#2F7D4F;--onbg:#E1F1E6;--off:#C2410C;--offbg:#FBE7DC;--h1:#2F7D4F;--h1fg:#fff;--h2:#1B2B20;--h2fg:#EEF3EC;--h3:#DCEBDD;--h3fg:#1B2B20;--num:Georgia,serif}
+[data-theme=flieder]{--bg:#F3EFFA;--card:#fff;--ink:#231A3A;--mut:#6B5F8A;--line:#E8E1F5;--acc:#7C3AED;--accfg:#fff;--on:#0F9D58;--onbg:#E2F5EA;--off:#E11D48;--offbg:#FDE7EC;--h1:#7C3AED;--h1fg:#fff;--h2:#231A3A;--h2fg:#F3EFFA;--h3:#E6DCFA;--h3fg:#231A3A;--num:"Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{background:var(--bg);color:var(--ink);font:12px "Segoe UI",system-ui,sans-serif;display:flex;overflow:hidden}
+button{font:inherit;color:inherit;cursor:pointer}
+#rail{width:58px;flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0}
+#rail .n{width:38px;height:38px;border:0;border-radius:50%;background:transparent;color:var(--mut);display:flex;align-items:center;justify-content:center;position:relative}
+#rail .n:hover{background:var(--line)}#rail .n[aria-current=page]{background:var(--acc);color:var(--accfg)}
+#rail .b{position:absolute;top:2px;right:0;background:var(--off);color:#fff;border-radius:8px;padding:0 4px;font-size:9px;font-weight:700}
+#main{flex:1;min-width:0;padding:12px 12px 12px 0;display:flex;flex-direction:column;overflow:hidden}
+.v{display:none;flex:1;min-height:0}.v.on{display:flex;flex-direction:column}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:auto minmax(0,1fr) auto;gap:8px;flex:1;min-height:0}
+.t{background:var(--card);border-radius:var(--r);padding:12px 14px;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.t h3{margin:0 0 6px;font-size:12.5px}.big{font-family:var(--num);font-size:42px;line-height:1}
+.hero{min-height:92px}.s{color:var(--mut)}
+.chips{display:flex;flex-wrap:wrap;gap:4px;overflow:auto;align-content:flex-start}
+.chip{border:0;display:inline-flex;align-items:center;gap:5px;border-radius:12px;padding:3px 9px;font-weight:600;max-width:100%}
+.chip.EIN{background:var(--onbg)}.chip.AUS{background:var(--offbg)}.chip.bl{outline:2px solid var(--acc)}
+.chip i,.dot{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}.EIN i,.dot.EIN{background:var(--on)}.AUS i,.dot.AUS{background:var(--off)}
+.chip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev{line-height:1.75;overflow:auto}.ev b.AUS{color:var(--off)}.ev b.EIN{color:var(--on)}.ev b.NEU{color:var(--acc)}
+.btn{border:0;border-radius:10px;padding:5px 12px;font-weight:700;background:var(--acc);color:var(--accfg)}.btn.g{background:var(--line);color:var(--ink)}
+.page{background:var(--card);border-radius:var(--r);padding:12px 14px;overflow:auto;flex:1;min-height:0}
+.page h2{margin:0 0 8px;font-size:15px}table{border-collapse:collapse;width:100%}td,th{padding:5px 8px;border-top:1px solid var(--line);text-align:left;white-space:nowrap}th{color:var(--mut);font-weight:600;border:0}
+iframe{border:0;width:100%;height:100%;border-radius:var(--r);background:var(--card)}
+.th{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.sw{border:2px solid transparent;border-radius:14px;padding:8px;background:var(--bg);text-align:left}.sw[aria-pressed=true]{border-color:var(--acc)}
+.sw .p{display:flex;height:26px;border-radius:8px;overflow:hidden;margin-bottom:6px}.sw .p i{flex:1}
+#dlg{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center}#dlg.on{display:flex}
+#dlg .box{background:var(--card);border-radius:var(--r);padding:16px 18px;width:340px;max-width:92vw}
+input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:5px 9px;width:100%}
+.hist{display:flex;align-items:flex-end;gap:2px;height:30px;margin:8px 0}.hist i{flex:1;border-radius:2px;background:var(--on);min-height:3px}.hist i.z{background:var(--off)}
+.sg{display:flex;align-items:flex-end;gap:2px;height:13px}.sg i{width:3px;background:var(--line);display:block}.sg i.f{background:var(--acc)}
+@media(max-width:760px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.grid>.t{grid-column:auto!important;grid-row:auto!important}body{overflow:auto}}
+body.dicht .t{padding:8px 10px}body.dicht .big{font-size:32px}body.dicht .hero{min-height:70px}body.dicht{font-size:11px}
+</style></head><body>
+<nav id="rail" aria-label="Hauptmenü"></nav>
+<div id="main">
+<section class="v on" id="v-home"><div class="grid">
+<div class="t hero" style="background:var(--h1);color:var(--h1fg);grid-column:1"><div class="big" id="nOn">–</div>Geräte online</div>
+<div class="t hero" style="background:var(--h2);color:var(--h2fg);grid-column:2"><div class="big" id="nOff">–</div>offline</div>
+<div class="t hero" style="background:var(--h3);color:var(--h3fg);grid-column:3/5"><h3 id="gr">IP Monitor</h3><div id="gs" class="s">Lade …</div></div>
+<div class="t" style="grid-column:1/3"><h3>Alle Geräte</h3><div class="chips" id="chips"></div></div>
+<div class="t" style="grid-column:3/5"><h3>Zuletzt</h3><div class="ev" id="ev"></div></div>
+<div class="t" style="grid-column:1"><h3>Funk</h3><div class="s" id="fk">–</div></div>
+<div class="t" style="grid-column:2"><h3>Tempo</h3><div class="big" style="font-size:24px" id="sp">–</div><div class="s" id="sp2"></div></div>
+<div class="t" style="grid-column:3/5"><h3>PC Steuerung</h3><div class="s" id="pcs">–</div></div>
+</div></section>
+<section class="v" id="v-verlauf"><div class="page"><h2>Verlauf</h2><table id="lg"></table></div></section>
+<section class="v" id="v-funk"><div class="page"><h2>Funk und Bluetooth</h2><table id="fl"></table></div></section>
+<section class="v" id="v-speed"><div class="page"><h2>Geschwindigkeit</h2><div class="big" id="sp3">–</div><p class="s" id="sp4"></p><button class="btn" id="spgo">Test starten</button></div></section>
+<section class="v" id="v-wohnung"></section><section class="v" id="v-wecken"></section><section class="v" id="v-pc"></section>
+<section class="v" id="v-einst"><div class="page"><h2>Aussehen</h2><div class="th" id="themes"></div>
+<h2 style="margin-top:14px">Dichte</h2><div style="display:flex;gap:6px"><button class="btn g" id="dk">Kompakt</button><button class="btn g" id="dn">Normal</button></div>
+<h2 style="margin-top:14px">Verbindung</h2><p class="s" id="info"></p></div></section>
+</div>
+<div id="dlg" role="dialog" aria-modal="true"><div class="box" id="box"></div></div>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const IC={home:'M3 5h18v11H3zM8 20h8M12 16v4',verlauf:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',funk:'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',wohnung:'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',wecken:'M12 3v8M7 6a8 8 0 1 0 10 0',pc:'M3 5h18v11H3zM8 20h8M7 10h3M13 10h4',speed:'M4 17a8 8 0 1 1 16 0M12 17l4-6',einst:'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4'};
+const NAV=[['home','Geräte'],['verlauf','Verlauf'],['funk','Funk'],['wohnung','Wohnung'],['wecken','Aufwecken'],['pc','PC Steuerung'],['speed','Tempo'],['einst','Einstellungen']];
+const FRAME={wohnung:'/wohnung',wecken:'/wecken',pc:'/pcsteuerung'};
+const THEMES=[['warm','Warm','#F2643D','#2B2118','#F3E7D3'],['blau','Blau-Weiß','#2358E8','#14213D','#DCE7FF'],['dunkel','Dunkel','#3B82F6','#0F1D40','#17254A'],['graphit','Graphit','#F5A524','#2A2E37','#262A31'],['wald','Wald','#2F7D4F','#1B2B20','#DCEBDD'],['flieder','Flieder','#7C3AED','#231A3A','#E6DCFA']];
+const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+let S={devices:[],log:[]},F=null,PCS=[],cur='home',sel=null;
+function theme(t){document.documentElement.dataset.theme=t;ls.set('ipm_theme',t);drawThemes()}
+function dicht(on){document.body.classList.toggle('dicht',on);ls.set('ipm_dicht',on?'1':'0')}
+function drawNav(){const bn=(S.devices||[]).filter(d=>d.status==='AUS').length;$('#rail').innerHTML=`<svg width="34" height="34" viewBox="0 0 32 32" role="img" aria-label="IP Monitor"><rect width="32" height="32" rx="9" fill="var(--acc)"/><circle cx="16" cy="16" r="9" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="1.6"/><circle cx="16" cy="16" r="4.5" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="1.6"/><path d="M16 16L24 9" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="1.8" fill="#fff"/><circle cx="24" cy="9" r="2.2" fill="#7CF0A8"/></svg><div style="height:8px"></div>`+NAV.map(n=>`<button class="n" data-v="${n[0]}" title="${n[1]}" aria-label="${n[1]}" ${cur===n[0]?'aria-current="page"':''}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${IC[n[0]]}"/></svg>${n[0]==='home'&&bn?`<span class="b">${bn}</span>`:''}</button>`).join('')}
+$('#rail').onclick=e=>{const b=e.target.closest('[data-v]');if(b)go(b.dataset.v)};
+function go(v){cur=v;document.querySelectorAll('.v').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));if(FRAME[v]){const el=$('#v-'+v);if(!el.firstChild)el.innerHTML=`<iframe src="${FRAME[v]}" title="${v}"></iframe>`}drawNav();draw()}
+const nm=d=>d.name||d.auto||d.ip;
+function draw(){const D=S.devices||[],on=D.filter(d=>d.status==='EIN').length,off=D.filter(d=>d.status==='AUS').length;
+ $('#nOn').textContent=on;$('#nOff').textContent=off;const h=new Date().getHours();
+ $('#gr').textContent=h<11?'Guten Morgen':h<18?'Guten Tag':'Guten Abend';
+ const bl=D.filter(d=>d.blink).length;$('#gs').textContent=off?`${off} Gerät${off>1?'e sind':' ist'} offline, ${on} online.`+(bl?` ${bl} neue Meldung${bl>1?'en':''}.`:''):'Alles ruhig im Netz. Alle überwachten Geräte sind online.';
+ const o={AUS:0,EIN:1};$('#chips').innerHTML=[...D].sort((a,b)=>(o[a.status]??2)-(o[b.status]??2)||nm(a).localeCompare(nm(b))).map(d=>`<button class="chip ${d.status||''} ${d.blink?'bl':''}" data-ip="${esc(d.ip)}" title="${esc(d.ip)}"><i></i><span>${esc(nm(d))}</span></button>`).join('')||'<span class="s">Noch keine Geräte.</span>';
+ $('#ev').innerHTML=(S.log||[]).slice(0,7).map(r=>`<div><b class="${esc(r[3])}">${esc(r[3])}</b> ${esc(String(r[0]).slice(-8,-3)||r[0])} · ${esc(r[2]||r[1])}</div>`).join('')||'<span class="s">Noch keine Ereignisse.</span>';
+ if(F){const w=(F.dev||[]).filter(x=>!x.anonym).sort((a,b)=>(b.rssi??-999)-(a.rssi??-999));$('#fk').innerHTML=w.slice(0,3).map(x=>`${esc(x.anzeige||x.name)} ${x.rssi??''}`).join('<br>')||'Keine Funde';
+  if(cur==='funk')$('#fl').innerHTML='<tr><th>Name</th><th>Art</th><th>Signal</th></tr>'+w.map(x=>`<tr><td>${esc(x.anzeige||x.name)}</td><td>${x.typ==='ble'?'Bluetooth':'WLAN'}</td><td>${x.rssi??'–'} dBm</td></tr>`).join('')}
+ if(cur==='verlauf')$('#lg').innerHTML='<tr><th>Zeit</th><th>Gerät</th><th>Ereignis</th><th>Hinweis</th></tr>'+(S.log||[]).map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[2]||r[1])}</td><td><b class="${esc(r[3])}" style="color:var(--${r[3]==='AUS'?'off':'on'})">${esc(r[3])}</b></td><td class="s">${esc(r[4])}</td></tr>`).join('');
+ $('#pcs').innerHTML=PCS.length?PCS.map(p=>`${esc(p.name)} · ${esc(p.ip)}`).join('<br>'):'Noch kein PC verbunden. Im Menü „PC Steuerung“ einrichten.';
+ drawNav()}
+function spd(j){const t=j.state==='fertig'?`${j.down??'–'} Mbit/s`:j.state==='laeuft'?'läuft …':'–';$('#sp').textContent=t;$('#sp3').textContent=t;const d=j.state==='fertig'?`↑ ${j.up??'–'} · Ping ${j.ping??'–'} ms`:(j.phase||j.fehler||'');$('#sp2').textContent=d;$('#sp4').textContent=d}
+function drawThemes(){const c=ls.get('ipm_theme')||'warm';$('#themes').innerHTML=THEMES.map(t=>`<button class="sw" data-t="${t[0]}" aria-pressed="${c===t[0]}"><div class="p"><i style="background:${t[2]}"></i><i style="background:${t[3]}"></i><i style="background:${t[4]}"></i></div><b>${t[1]}</b></button>`).join('')}
+$('#themes').onclick=e=>{const b=e.target.closest('[data-t]');if(b)theme(b.dataset.t)};$('#dk').onclick=()=>dicht(true);$('#dn').onclick=()=>dicht(false);
+async function J(u,b){const r=await fetch(u,b?{method:'POST',body:JSON.stringify(b)}:{});if(r.status===401)throw 401;return r.json()}
+async function tick(){try{S=await J('/api/state');draw();$('#info').textContent='Verbunden mit '+location.host}catch(e){$('#gs').textContent=e===401?'Nicht angemeldet. Bitte das Programm neu starten oder den Zugangscode in den Einstellungen prüfen.':'Keine Verbindung zum Server.'}}
+async function slow(){try{F=await J('/api/funk')}catch(e){}try{spd(await J('/api/speedtest'))}catch(e){}try{PCS=(await J('/api/pcs')).pcs||[]}catch(e){}draw()}
+$('#spgo').onclick=async()=>{try{await J('/api/speedtest',{});spd({state:'laeuft'})}catch(e){}};
+$('#chips').onclick=e=>{const b=e.target.closest('[data-ip]');if(!b)return;const d=S.devices.find(x=>x.ip===b.dataset.ip);if(!d)return;
+ const h=(d.hist||[]).map(v=>`<i class="${v?'':'z'}" style="height:${v?Math.max(20,Math.min(100,100-v/3)):100}%"></i>`).join('');
+ $('#box').innerHTML=`<div style="display:flex;align-items:center;gap:8px"><span class="dot ${d.status||''}"></span><b style="font-size:15px;flex:1">${esc(nm(d))}</b><button class="btn g" id="x">Schließen</button></div><p class="s">${esc(d.ip)} · ${d.status==='EIN'?'online':'offline'}${d.dauer?' seit '+esc(d.dauer):''}${d.ms?' · '+d.ms+' ms':''}${d.verf!=null?' · '+d.verf+' % erreichbar':''}</p><div class="hist" aria-label="Verlauf">${h}</div><label class="s" for="rn">Name</label><input id="rn" value="${esc(d.name)}" placeholder="${esc(d.auto||d.ip)}"><div style="display:flex;gap:6px;margin-top:10px"><button class="btn" id="sv">Speichern</button>${d.blink?'<button class="btn g" id="ak">Blinken beenden</button>':''}</div>`;
+ $('#dlg').classList.add('on');$('#x').onclick=()=>$('#dlg').classList.remove('on');
+ $('#sv').onclick=async()=>{await J('/api/rename',{ip:d.ip,name:$('#rn').value});$('#dlg').classList.remove('on');tick()};
+ if($('#ak'))$('#ak').onclick=async()=>{await J('/api/ack',{ip:d.ip});$('#dlg').classList.remove('on');tick()}};
+$('#dlg').onclick=e=>{if(e.target.id==='dlg')$('#dlg').classList.remove('on')};
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#dlg').classList.remove('on')});
+theme(ls.get('ipm_theme')||'warm');dicht(ls.get('ipm_dicht')!=='0');drawNav();go('home');tick();slow();setInterval(tick,4000);setInterval(slow,15000);
+</script></body></html>
+"""
+
 MOBILE_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#EEF2FA"><link rel="icon" href="/icon.png"><title>IP Monitor</title>
 <style>
 *{box-sizing:border-box}html,body{margin:0;height:100%}
@@ -2205,16 +2311,21 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/sw.js":
                 return self.send(200, SW_JS, "text/javascript")
             if SETUP["offen"] and not TOKEN:
-                if u.path in ("/", "/m"):
+                if u.path in ("/", "/m", "/desktop"):
                     return self.send(200, login_page(True), "text/html; charset=utf-8")
                 return self.send(401, json.dumps({"fehler": "Erst den Zugangscode festlegen"}))
             if not self.auth():
-                if u.path in ("/", "/m"):
+                if u.path in ("/", "/m", "/desktop"):
                     return self.send(200, login_page(False, "Falscher Zugangscode" if "ipm_t" in (self.headers.get("Cookie") or "") else ""),
                                      "text/html; charset=utf-8")
                 return self.send(401, json.dumps({"fehler": "Nicht angemeldet"}))
             if u.path == "/m":
                 return self.send(200, MOBILE_HTML, "text/html; charset=utf-8")
+            if u.path == "/desktop":                         # Fensteransicht fuer den PC (Bento-Design, Farbschemas)
+                extra = {}
+                if q.get("t"):
+                    extra["Set-Cookie"] = "ipm_t=" + urllib.parse.quote(q["t"][0]) + "; Path=/; Max-Age=31536000; SameSite=Strict"
+                return self.send(200, DESKTOP_HTML, "text/html; charset=utf-8", extra)
             if u.path == "/wohnung":
                 return self.send(200, WOHNUNG_HTML.replace("__VORLAGEN__", json.dumps(WOHN_VORLAGEN, ensure_ascii=False)), "text/html; charset=utf-8")
             if u.path == "/api/wohnung":

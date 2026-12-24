@@ -21,15 +21,16 @@ jobs:
         with:
           python-version: "3.12"
       - name: Pakete installieren
-        run: python -m pip install --upgrade pyinstaller customtkinter pystray pillow bleak psutil pythonnet
+        run: python -m pip install --upgrade pyinstaller customtkinter pystray pillow bleak psutil pythonnet pywebview
       - name: Selbsttest (Module laden)
-        run: python -c "import monitor_core, sounds, gui_kit, funk, ip_monitor, pc_steuerung; print('Version', monitor_core.VERSION)"
+        run: python -c "import monitor_core, sounds, gui_kit, funk, ip_monitor, pc_steuerung, webview; print('Version', monitor_core.VERSION)"
       - name: Pfad der Designdateien merken
         run: echo "CTK_ASSETS=$(python tools/ctk_assets.py)" >> $env:GITHUB_ENV
       - name: Programm bauen (PyInstaller)
         run: >
           python -m PyInstaller --onefile --noconsole --name IP-Monitor --icon icon.ico
           --collect-all customtkinter --collect-submodules bleak --collect-submodules winrt --hidden-import pystray._win32 --hidden-import PIL._tkinter_finder
+          --collect-all webview --collect-all pythonnet --collect-all clr_loader --hidden-import clr
           --add-data "icon.ico;." --add-data "$env:CTK_ASSETS;customtkinter/assets" --clean ip_monitor.py
       - name: Pruefen, ob die Designdateien im Programm stecken
         run: python tools/check_exe.py dist/IP-Monitor.exe

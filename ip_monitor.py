@@ -42,7 +42,7 @@ def res_path(name):
 
 
 # ---------------------------------------------------------------- Einstellungen der Oberflaeche
-GUI_DEFAULT = {"scale": 0.85, "mode": "lokal", "nas_url": "", "nas_token": "", "nas_insecure": False, "custom_sounds": []}
+GUI_DEFAULT = {"ansicht": "neu", "scale": 0.85, "mode": "lokal", "nas_url": "", "nas_token": "", "nas_insecure": False, "custom_sounds": []}
 
 
 def load_gui():
@@ -3261,6 +3261,17 @@ class SettingsPage(Page):
         seg = ctk.CTkSegmentedButton(gr, values=list(stufen), command=gr_set, font=font(12))
         seg.set(aktuell)
         seg.pack(side="left")
+        av = ctk.CTkFrame(p, fg_color="transparent")
+        av.pack(anchor="w", pady=(6, 2))
+        label(av, "Ansicht:", 13, anchor="w").pack(side="left", padx=(0, 10))
+
+        def av_set(name):
+            self.app.gui["ansicht"] = "neu" if name.startswith("Neu") else "klassisch"
+            save_gui(self.app.gui)
+            self.app.toast("Ansicht: " + name + " (gilt ab dem nächsten Öffnen)")
+        segv = ctk.CTkSegmentedButton(av, values=["Neu (Bento, Farben wählbar)", "Klassisch"], command=av_set, font=font(12))
+        segv.set("Neu (Bento, Farben wählbar)" if self.app.gui.get("ansicht", "neu") == "neu" else "Klassisch")
+        segv.pack(side="left")
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(anchor="w", pady=6)
         button(row, "Alles als JSON exportieren", self.export, "soft", width=210).pack(side="left", padx=(0, 8))
@@ -3818,6 +3829,7 @@ class App(ctk.CTk):
         self.q = queue.Queue()
         self.pages, self.cur, self.mini, self.tray, self.quitting = {}, None, None, None, False
         self.conn_ok, self.poke = None, threading.Event()
+        self.web, self.web_fail, self.web_t0 = None, False, 0
         self.ctrl_srv = None
         sounds.init(DATA_DIR)
         self.funk_last = None
@@ -3837,6 +3849,9 @@ class App(ctk.CTk):
         if start_hidden and self.tray:
             self.withdraw()                                          # beim Hochfahren nur das Mini-Fenster
             start_mini = True
+        elif self.gui.get("ansicht", "neu") == "neu" and os.name == "nt" and not (self.gui["mode"] == "nas" and not self.gui["nas_url"]):
+            self.withdraw()                                          # neue Ansicht: eigenes WebView2-Fenster statt dieses Fensters
+            self.after(300, lambda: self.open_web() or (self.deiconify(), self.splash()))
         else:
             self.splash()
         if os.name == "nt":                                          # startet Windows uns neu, dann ebenfalls im Hintergrund
@@ -4291,7 +4306,38 @@ class App(ctk.CTk):
                 pass
 
     # ---- Fenster
+    def open_web(self):
+        """Neue Ansicht (Bento-Design, WebView2) in eigenem Prozess; False = klassisches Fenster nehmen."""
+        if self.gui.get("ansicht", "neu") != "neu" or self.web_fail or os.name != "nt":
+            return False
+        if self.gui["mode"] == "nas" and not self.gui["nas_url"]:
+            return False
+        if self.web is not None and self.web.poll() is None:
+            fenster_nach_vorn()
+            return True
+        env = dict(os.environ, IPM_WEB_URL=self.api.base, IPM_WEB_TOKEN=self.api.token)
+        args = [sys.executable] + ([] if FROZEN else [os.path.abspath(sys.argv[0])]) + ["--web"]
+        try:
+            log = open(os.path.join(DATA_DIR, "ansicht.log"), "w", encoding="utf-8")
+            self.web = subprocess.Popen(args, env=env, stdout=log, stderr=log, creationflags=0x08000000)
+        except Exception:
+            self.web_fail = True
+            return False
+        self.web_t0 = time.time()
+        self.after(7000, self.web_check)
+        return True
+
+    def web_check(self):
+        p = self.web
+        if p is not None and p.poll() not in (None, 0) and time.time() - self.web_t0 < 30:
+            self.web_fail, self.web = True, None
+            self.toast("Neue Ansicht startet nicht (Edge WebView2 fehlt?). Klassische Ansicht wird genommen.", True)
+            self.deiconify()
+            self.lift()
+
     def show_main(self):
+        if self.open_web():
+            return
         self.deiconify()
         self.state("normal")
         self.lift()
@@ -4323,6 +4369,11 @@ class App(ctk.CTk):
         if self.quitting:
             return
         self.quitting = True
+        try:
+            if self.web is not None and self.web.poll() is None:
+                self.web.terminate()
+        except Exception:
+            pass
         try:
             if self.tray:
                 self.tray.stop()
@@ -4457,6 +4508,48 @@ class App(ctk.CTk):
             self.toast(f"Autostart nicht möglich: {e}", True)
 
 
+def web_main():
+    """Eigener Prozess: zeigt die Seite /desktop des Ueberwachungs-Kerns in einem WebView2-Fenster (Edge-Technik)."""
+    import webview
+    import urllib.parse
+    base = os.environ.get("IPM_WEB_URL", "").rstrip("/")
+    tok = os.environ.get("IPM_WEB_TOKEN", "")
+    url = base + "/desktop?t=" + urllib.parse.quote(tok)
+    webview.create_window("IP Monitor", url, width=1000, height=640, min_size=(700, 460), background_color="#FBF6EE")
+    speicher = os.path.join(DATA_DIR, "webview")
+    os.makedirs(speicher, exist_ok=True)
+    webview.start(private_mode=False, storage_path=speicher)
+
+
+def fenster_nach_vorn(titel="IP Monitor"):
+    """Holt ein schon offenes, sichtbares Fenster mit diesem Titel nach vorn."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        gefunden = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(h, _):
+            if u.IsWindowVisible(h):
+                n = u.GetWindowTextLengthW(h)
+                b = ctypes.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(h, b, n + 1)
+                if b.value == titel:
+                    gefunden.append(h)
+            return True
+        u.EnumWindows(cb, 0)
+        if gefunden:
+            u.ShowWindow(gefunden[0], 9)
+            u.SetForegroundWindow(gefunden[0])
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def ctrl_send(cmd, timeout=1.5):
     try:
         with socket.create_connection(("127.0.0.1", CTRL_PORT), timeout=timeout) as c:
@@ -4487,6 +4580,9 @@ def main():
     args = sys.argv[1:]
     if "--schwarz" in args:                                          # eigener Prozess, als Administrator
         schwarzbild.zeigen(DATA_DIR)
+        return
+    if "--web" in args:                                              # eigener Prozess fuer die neue Ansicht
+        web_main()
         return
     tray, mini = "--tray" in args, "--mini" in args
     v = ctrl_send("VERSION")
