@@ -4387,7 +4387,10 @@ class App(ctk.CTk):
     def start_control(self):
         try:
             s = socket.socket()
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):        # Windows: Anschluss nur einmal vergeben (SO_REUSEADDR liesse einen zweiten zu)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", CTRL_PORT))
             s.listen(4)
         except OSError:
@@ -4446,6 +4449,22 @@ def ctrl_send(cmd, timeout=1.5):
         return None
 
 
+_MUTEX = None
+
+
+def einzige_instanz():
+    """Windows-Sperre mit festem Namen: zweiter Start erkennt sofort, dass IP Monitor schon laeuft (unabhaengig vom Netz-Anschluss)."""
+    global _MUTEX
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        _MUTEX = ctypes.windll.kernel32.CreateMutexW(None, False, "IPMonitor_Einzel_Instanz")
+        return ctypes.windll.kernel32.GetLastError() != 183       # 183 = gibt es schon
+    except Exception:
+        return True
+
+
 def main():
     args = sys.argv[1:]
     if "--schwarz" in args:                                          # eigener Prozess, als Administrator
@@ -4453,6 +4472,8 @@ def main():
         return
     tray, mini = "--tray" in args, "--mini" in args
     v = ctrl_send("VERSION")
+    if v and not re.fullmatch(r"\d+(\.\d+)*", v.strip()):
+        v = None                                                     # antwortet ein anderes Programm auf dem Anschluss
     if v:                                                            # laeuft schon
         if v == VERSION:
             if not tray:                                             # zweiter Autostart darf das grosse Fenster nicht oeffnen
@@ -4460,6 +4481,11 @@ def main():
             return
         ctrl_send("QUIT")                                            # aeltere Version ablösen
         time.sleep(2.0)
+    if not einzige_instanz():
+        time.sleep(3.0)                                              # alte Instanz beendet sich gerade?
+        if not einzige_instanz():
+            ctrl_send("MINI" if mini else "SHOW")
+            return
     App(start_hidden=tray, start_mini=mini).mainloop()
 
 
