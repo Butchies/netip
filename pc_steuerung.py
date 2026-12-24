@@ -783,7 +783,7 @@ def oeffnen():
             exe = os.path.join(b, rel) if b else ""
             if exe and os.path.exists(exe):
                 try:
-                    subprocess.Popen([exe, "--app=" + url, "--window-size=520,900", "--user-data-dir=" + os.path.join(DATA, "fenster")],
+                    subprocess.Popen([exe, "--app=" + url, "--window-size=430,760", "--user-data-dir=" + os.path.join(DATA, "fenster")],
                                      creationflags=0x08000000 if NT else 0)
                     return
                 except Exception:

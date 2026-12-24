@@ -1768,17 +1768,17 @@ def pcs_loop():
 
 PCSTEUERUNG_HTML = r"""<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PC Steuerung</title><style>
-*{box-sizing:border-box}body{margin:0;background:#EEF2FA;color:#14213D;font-family:Segoe UI,Roboto,sans-serif}
-main{max-width:720px;margin:0 auto;padding:16px}h1{font-size:24px;margin:8px 0 12px}h2{font-size:17px;margin:0 0 10px}
-.c{background:#fff;border-radius:20px;padding:16px;margin-bottom:12px;box-shadow:0 1px 8px rgba(20,33,61,.08)}
-a.zur{color:#2F6BFF;font-weight:700;text-decoration:none}input,select{width:100%;min-height:44px;border:1px solid #DCE6F7;border-radius:12px;padding:0 12px;font-size:16px;margin-bottom:8px;background:#fff}
-button{min-height:44px;border:0;border-radius:14px;padding:0 14px;font-size:15px;font-weight:700;background:#2F6BFF;color:#fff}
+*{box-sizing:border-box}body{margin:0;background:#EEF2FA;color:#14213D;font-family:Segoe UI,Roboto,sans-serif;font-size:13px}
+main{max-width:640px;margin:0 auto;padding:10px}h1{font-size:19px;margin:4px 0 8px}h2{font-size:14px;margin:0 0 6px}
+.c{background:#fff;border-radius:14px;padding:10px 12px;margin-bottom:8px;box-shadow:0 1px 8px rgba(20,33,61,.08)}
+a.zur{color:#2F6BFF;font-weight:700;text-decoration:none}input,select{width:100%;min-height:36px;border:1px solid #DCE6F7;border-radius:10px;padding:0 10px;font-size:14px;margin-bottom:6px;background:#fff}
+button{min-height:36px;border:0;border-radius:10px;padding:0 12px;font-size:13px;font-weight:700;background:#2F6BFF;color:#fff}
 button.w{background:#E8EEFB;color:#14213D}button.r{background:#E5484D}button.on{background:#14213D;color:#fff}
-.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.k{background:#F4F7FD;border-radius:14px;padding:10px}.k b{display:block;font-size:22px}.k span{font-size:12px;color:#51607E}
-.s{font-size:13px;color:#51607E}.row{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #EEF2FA;font-size:14px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px}.k{background:#F4F7FD;border-radius:10px;padding:8px}.k b{display:block;font-size:18px}.k span{font-size:12px;color:#51607E}
+.s{font-size:12px;color:#51607E}.row{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid #EEF2FA;font-size:13px}
 .bar{height:10px;border-radius:6px;background:#E3EAF6;overflow:hidden;margin:4px 0 8px}.bar i{display:block;height:100%;background:#2F6BFF}
 .warn{background:#FFF1F1;border:1px solid #F3B4B6;border-radius:14px;padding:10px;margin-bottom:8px;font-weight:700;color:#9B1C1F}
-#msg{font-weight:700;min-height:22px;margin-bottom:8px}.bt{display:flex;flex-wrap:wrap;gap:8px}.chips button{margin:0 6px 6px 0}canvas{width:100%;height:120px;background:#F4F7FD;border-radius:12px}
+#msg{font-weight:700;min-height:22px;margin-bottom:8px}.bt{display:flex;flex-wrap:wrap;gap:8px}.chips button{margin:0 6px 6px 0}canvas{width:100%;height:90px;background:#F4F7FD;border-radius:10px}
 .cv{display:grid;grid-template-columns:1fr 1fr;gap:6px}</style></head><body><main>
 <a class="zur" href="/m">‹ Zurück</a><h1>PC Steuerung</h1><div id="msg" role="status"></div><div class="chips" id="chips"></div>
 <div id="gef"></div><div id="main"></div>

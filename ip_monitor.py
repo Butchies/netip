@@ -42,7 +42,7 @@ def res_path(name):
 
 
 # ---------------------------------------------------------------- Einstellungen der Oberflaeche
-GUI_DEFAULT = {"mode": "lokal", "nas_url": "", "nas_token": "", "nas_insecure": False, "custom_sounds": []}
+GUI_DEFAULT = {"scale": 0.85, "mode": "lokal", "nas_url": "", "nas_token": "", "nas_insecure": False, "custom_sounds": []}
 
 
 def load_gui():
@@ -3247,6 +3247,20 @@ class SettingsPage(Page):
             self.auto.pack(anchor="w", pady=4)
             if self.app.autostart_on():
                 self.auto.select()
+        gr = ctk.CTkFrame(p, fg_color="transparent")
+        gr.pack(anchor="w", pady=(6, 2))
+        label(gr, "Darstellung:", 13, anchor="w").pack(side="left", padx=(0, 10))
+        stufen = {"Sehr kompakt": 0.75, "Kompakt": 0.85, "Normal": 1.0, "Groß": 1.15}
+        aktuell = min(stufen, key=lambda k: abs(stufen[k] - float(self.app.gui.get("scale", 0.85))))
+
+        def gr_set(name):
+            self.app.gui["scale"] = stufen[name]
+            save_gui(self.app.gui)
+            ctk.set_widget_scaling(stufen[name])
+            self.app.toast("Darstellung: " + name)
+        seg = ctk.CTkSegmentedButton(gr, values=list(stufen), command=gr_set, font=font(12))
+        seg.set(aktuell)
+        seg.pack(side="left")
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(anchor="w", pady=6)
         button(row, "Alles als JSON exportieren", self.export, "soft", width=210).pack(side="left", padx=(0, 8))
@@ -3783,11 +3797,15 @@ class App(ctk.CTk):
     def __init__(self, start_hidden=False, start_mini=False):
         ctk.set_appearance_mode("light")
         ctk.set_default_color_theme("blue")
+        try:
+            ctk.set_widget_scaling(max(0.6, min(1.4, float(load_gui().get("scale", 0.85)))))      # Darstellung: kompakt (0,85) standardmaessig
+        except Exception:
+            pass
         super().__init__(fg_color=C["bg"])
         K.init_anim(self)
         self.title("IP Monitor")
-        self.geometry("1180x760+80+40")
-        self.minsize(960, 620)
+        self.geometry("1000x660+60+30")
+        self.minsize(780, 520)
         try:
             ico = res_path("icon.ico")
             if os.name == "nt" and os.path.exists(ico):
