@@ -1,4 +1,4 @@
-# IP Monitor - virtuelle Bildschirme: Anzahl (Standard 2) und leichte Modi (nur 60 Hz, bis 1920x1080) fuer fluessiges Chrome Remote Desktop
+# IP Monitor - virtuelle Bildschirme: nur die Anzahl (<count>) wird geaendert, Aufloesungen/Hz bleiben wie vom Treiber vorgegeben
 # Schreibt C:\VirtualDisplayDriver\vdd_settings.xml und startet den Treiber neu, wenn sich etwas geaendert hat.
 param([int]$Anzahl = 2, [switch]$Neustart)
 $ErrorActionPreference = 'SilentlyContinue'
@@ -18,39 +18,12 @@ if (-not $m) {
 }
 if ([int]$m.count -ne $Anzahl) { $m.count = [string]$Anzahl; $geaendert = $true }
 
-# 2) nur 60 Hz (global)
-$g = $w.global
-if (-not $g) { $g = $xml.CreateElement('global'); $w.AppendChild($g) | Out-Null }
-$raten = @($g.SelectNodes('g_refresh_rate'))
-if ($raten.Count -ne 1 -or $raten[0].InnerText -ne '60') {
-  foreach ($r in $raten) { $g.RemoveChild($r) | Out-Null }
-  $n = $xml.CreateElement('g_refresh_rate'); $n.InnerText = '60'; $g.AppendChild($n) | Out-Null
-  $geaendert = $true
-}
-
-# 3) Aufloesungen: 1920x1080, 1600x900, 1280x720 mit 60 Hz (4K/hohe Hz machen Fernzugriff traege)
-$res = $w.resolutions
-if (-not $res) { $res = $xml.CreateElement('resolutions'); $w.AppendChild($res) | Out-Null }
-$soll = '1920x1080x60,1600x900x60,1280x720x60'
-$ist = (@($res.SelectNodes('resolution')) | ForEach-Object { "$($_.width)x$($_.height)x$($_.refresh_rate)" }) -join ','
-if ($ist -ne $soll) {
-  $res.RemoveAll()
-  foreach ($e in @(@(1920,1080), @(1600,900), @(1280,720))) {
-    $r = $xml.CreateElement('resolution')
-    foreach ($p in @(@('width',$e[0]), @('height',$e[1]), @('refresh_rate',60))) {
-      $x = $xml.CreateElement($p[0]); $x.InnerText = [string]$p[1]; $r.AppendChild($x) | Out-Null
-    }
-    $res.AppendChild($r) | Out-Null
-  }
-  $geaendert = $true
-}
-
 if (-not $geaendert -and -not $Neustart) { exit 0 }
 if ($geaendert) {
   if (-not (Test-Path ($datei + '.bak'))) { Copy-Item $datei ($datei + '.bak') -Force }
   $xml.Save($datei)
 }
-Add-Content $log ((Get-Date -f 'dd.MM.yyyy HH:mm:ss') + '  Virtuelle Bildschirme: ' + $Anzahl + ' (60 Hz, max. 1080p)')
+Add-Content $log ((Get-Date -f 'dd.MM.yyyy HH:mm:ss') + '  Virtuelle Bildschirme: ' + $Anzahl + '')
 function Virtuelle { @(Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -match 'Virtual Display|IddSample|MTT' -or $_.InstanceId -match 'ROOT\\DISPLAY|MTTVDD' }) }
 function Zaehle { @(Get-PnpDevice -Class Monitor -PresentOnly | Where-Object { $_.Status -eq 'OK' -and (($_.InstanceId + ' ' + $_.FriendlyName + ' ' + ($_.HardwareID -join ' ')) -match 'MTT|Virtual|IDD|VDD') }).Count }
 $virt = @(Virtuelle | Where-Object { $_.Status -eq 'OK' })
