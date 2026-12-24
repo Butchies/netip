@@ -1368,7 +1368,7 @@ function renderNeu(){const nn=NL.filter(x=>x.neu).length,c=$('#ncnt');c.hidden=!
 let FK=null,FV='wlan',FKAT='',FANON=false;
 let IVK=null;async function loadFunk(){try{FK=await (await fetch('/api/funk')).json();renderFunk();if(IVK&&$('#iv').style.display==='flex'){const y=$('#iv').scrollTop;openFunk(IVK,1);$('#iv').scrollTop=y}}catch(e){}}
 function dist(r,t){if(r==null)return '';const d=Math.max(.3,Math.min(99,Math.pow(10,((t==='wlan'?-40:-59)-r)/27)));return d<1?'< 1 m':'ca. '+(d>=3?Math.round(d):d.toFixed(1))+' m'}
-function renderFunk(){if(!FK)return;const ae=document.activeElement;if(ae&&ae.closest&&ae.closest('#flist'))return;const dv=FK.dev,n=dv.filter(d=>d.in_range).length;$('#fcnt').hidden=!n;$('#fcnt').textContent=n+' in Reichweite';
+function renderFunk(){if(!FK)return;const ae=document.activeElement;if(ae&&ae.closest&&ae.closest('#flist')&&/^(SELECT|INPUT|TEXTAREA)$/.test(ae.tagName))return;const dv=FK.dev,n=dv.filter(d=>d.in_range).length;$('#fcnt').hidden=!n;$('#fcnt').textContent=n+' in Reichweite';
  $('#fflt').innerHTML=[['wlan','WLAN'],['ble','Bluetooth'],['watch','Überwacht'],['neu','Neu']].map(([k,t])=>`<button class="pv" style="min-height:36px;padding:0 12px" aria-pressed="${FV===k}" data-act="fview" data-v="${k}">${t}</button>`).join('');
  $('#fautob').textContent='Überwachung: '+(FK.cfg.auto?'an':'aus');
  const ks=$('#fkat');if(ks.options.length!==FK.kategorien.length+1){ks.innerHTML='<option value="">Alle Kategorien</option>'+FK.kategorien.map(k=>'<option>'+esc(k)+'</option>').join('');ks.value=FKAT;ks.onchange=()=>{FKAT=ks.value;renderFunk()}}
@@ -1377,7 +1377,7 @@ function renderFunk(){if(!FK)return;const ae=document.activeElement;if(ae&&ae.cl
  const q=Object.entries(FK.quellen||{}).map(([k,v])=>k+' ('+new Date(v.zeit*1000).toLocaleTimeString()+')').join(' · ');
  $('#finfo').textContent='Scanner: '+(q||'noch keiner aktiv')+'. Entfernung nur grob geschätzt.';
  $('#fev').textContent=FK.events.slice(-8).reverse().map(e=>e.zeit.slice(8,10)+'.'+e.zeit.slice(5,7)+'. '+e.zeit.slice(11,16)+'  '+e.art+'  '+e.name+' – '+e.text).join('\n')}
-async function fact(b){await post('/api/funk/act',b);loadFunk()}
+async function fact(b){await post('/api/funk/act',b);if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();loadFunk()}
 
 async function load(){try{S=await (await fetch('/api/state')).json();render();refreshEntry();chartCtl();renderLast();renderRange();loadNeu();loadFunk()}catch(e){}}
 function kv(o){return Object.entries(o||{}).map(([k,v])=>'<span class="mu">'+esc(k)+':</span> '+esc(v)).join('<br>')}
