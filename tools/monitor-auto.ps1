@@ -1,7 +1,10 @@
 # IP Monitor - Bildschirm-Automatik
+# Laeuft EINMAL bei jedem Neustart.
 # Echter Monitor da  -> virtueller Bildschirm AUS (echter wird bevorzugt)
 # Kein echter Monitor -> virtueller Bildschirm AN (PC laeuft ohne Monitor mit Aufloesung)
 $ErrorActionPreference = 'SilentlyContinue'
+# Einmal pro Windows-Start: kurz warten, bis Windows die Monitore erkannt hat
+Start-Sleep -Seconds 40
 $log = Join-Path $env:ProgramData 'IP-Monitor-Bildschirm.log'
 
 function Ist-Virtuell($d) {
