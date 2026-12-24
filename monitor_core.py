@@ -2073,7 +2073,7 @@ iframe{border:0;width:100%;height:100%;border-radius:var(--r);background:var(--c
 #dlg{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center}#dlg.on{display:flex}
 #dlg .box{background:var(--card);border-radius:var(--r);padding:16px 18px;width:340px;max-width:92vw}
 input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:5px 9px;width:100%}
-.hist{display:flex;align-items:flex-end;gap:2px;height:30px;margin:8px 0}.hist i{flex:1;border-radius:2px;background:var(--on);min-height:3px}.hist i.z{background:var(--off)}
+.hist{display:flex;align-items:flex-end;gap:2px;height:30px;margin:8px 0}.hist i,.bars i{flex:1;border-radius:2px;background:var(--on);min-height:3px}.hist i.z,.bars i.z{background:var(--off)}.hist i.e,.bars i.e{background:var(--line)}.bars{display:flex;align-items:flex-end;gap:2px;height:20px;width:84px}.bars i{width:5px;flex:none}.pb{height:6px;border-radius:4px;background:var(--line);width:70px;overflow:hidden;display:inline-block;vertical-align:middle}.pb i{display:block;height:100%;background:var(--on)}tr[data-ip]{cursor:pointer}tr[data-ip]:hover td{background:var(--bg)}.hd{display:flex;align-items:center;gap:8px;margin-bottom:6px}.hd h3{margin:0;flex:1}
 .sg{display:flex;align-items:flex-end;gap:2px;height:13px}.sg i{width:3px;background:var(--line);display:block}.sg i.f{background:var(--acc)}
 @media(max-width:760px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.grid>.t{grid-column:auto!important;grid-row:auto!important}body{overflow:auto}}
 body.dicht .t{padding:8px 10px}body.dicht .big{font-size:32px}body.dicht .hero{min-height:70px}body.dicht{font-size:11px}
@@ -2084,12 +2084,13 @@ body.dicht .t{padding:8px 10px}body.dicht .big{font-size:32px}body.dicht .hero{m
 <div class="t hero" style="background:var(--h1);color:var(--h1fg);grid-column:1"><div class="big" id="nOn">–</div>Geräte online</div>
 <div class="t hero" style="background:var(--h2);color:var(--h2fg);grid-column:2"><div class="big" id="nOff">–</div>offline</div>
 <div class="t hero" style="background:var(--h3);color:var(--h3fg);grid-column:3/5"><h3 id="gr">IP Monitor</h3><div id="gs" class="s">Lade …</div></div>
-<div class="t" style="grid-column:1/3"><h3>Alle Geräte</h3><div class="chips" id="chips"></div></div>
+<div class="t" style="grid-column:1/3"><div class="hd"><h3>Alle Geräte</h3><button class="btn g" id="erw">Erweitern ▸</button></div><div class="chips" id="chips"></div></div>
 <div class="t" style="grid-column:3/5"><h3>Zuletzt</h3><div class="ev" id="ev"></div></div>
 <div class="t" style="grid-column:1"><h3>Funk</h3><div class="s" id="fk">–</div></div>
 <div class="t" style="grid-column:2"><h3>Tempo</h3><div class="big" style="font-size:24px" id="sp">–</div><div class="s" id="sp2"></div></div>
 <div class="t" style="grid-column:3/5"><h3>PC Steuerung</h3><div class="s" id="pcs">–</div></div>
 </div></section>
+<section class="v" id="v-liste"><div class="page"><h2>Alle Geräte</h2><table id="ld"></table></div></section>
 <section class="v" id="v-verlauf"><div class="page"><h2>Verlauf</h2><table id="lg"></table></div></section>
 <section class="v" id="v-funk"><div class="page"><h2>Funk und Bluetooth</h2><table id="fl"></table></div></section>
 <section class="v" id="v-speed"><div class="page"><h2>Geschwindigkeit</h2><div class="big" id="sp3">–</div><p class="s" id="sp4"></p><button class="btn" id="spgo">Test starten</button></div></section>
@@ -2101,8 +2102,8 @@ body.dicht .t{padding:8px 10px}body.dicht .big{font-size:32px}body.dicht .hero{m
 <div id="dlg" role="dialog" aria-modal="true"><div class="box" id="box"></div></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const IC={home:'M3 5h18v11H3zM8 20h8M12 16v4',verlauf:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',funk:'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',wohnung:'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',wecken:'M12 3v8M7 6a8 8 0 1 0 10 0',pc:'M3 5h18v11H3zM8 20h8M7 10h3M13 10h4',speed:'M4 17a8 8 0 1 1 16 0M12 17l4-6',einst:'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4'};
-const NAV=[['home','Geräte'],['verlauf','Verlauf'],['funk','Funk'],['wohnung','Wohnung'],['wecken','Aufwecken'],['pc','PC Steuerung'],['speed','Tempo'],['einst','Einstellungen']];
+const IC={home:'M3 5h18v11H3zM8 20h8M12 16v4',liste:'M4 6h16M4 12h16M4 18h16',verlauf:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',funk:'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01',wohnung:'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',wecken:'M12 3v8M7 6a8 8 0 1 0 10 0',pc:'M3 5h18v11H3zM8 20h8M7 10h3M13 10h4',speed:'M4 17a8 8 0 1 1 16 0M12 17l4-6',einst:'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4'};
+const NAV=[['home','Geräte'],['liste','Alle Geräte (Liste)'],['verlauf','Verlauf'],['funk','Funk'],['wohnung','Wohnung'],['wecken','Aufwecken'],['pc','PC Steuerung'],['speed','Tempo'],['einst','Einstellungen']];
 const FRAME={wohnung:'/wohnung',wecken:'/wecken',pc:'/pcsteuerung'};
 const THEMES=[['warm','Warm','#F2643D','#2B2118','#F3E7D3'],['blau','Blau-Weiß','#2358E8','#14213D','#DCE7FF'],['dunkel','Dunkel','#3B82F6','#0F1D40','#17254A'],['graphit','Graphit','#F5A524','#2A2E37','#262A31'],['wald','Wald','#2F7D4F','#1B2B20','#DCEBDD'],['flieder','Flieder','#7C3AED','#231A3A','#E6DCFA']];
 const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
@@ -2113,6 +2114,7 @@ function drawNav(){const bn=(S.devices||[]).filter(d=>d.status==='AUS').length;$
 $('#rail').onclick=e=>{const b=e.target.closest('[data-v]');if(b)go(b.dataset.v)};
 function go(v){cur=v;document.querySelectorAll('.v').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));if(FRAME[v]){const el=$('#v-'+v);if(!el.firstChild)el.innerHTML=`<iframe src="${FRAME[v]}" title="${v}"></iframe>`}drawNav();draw()}
 const nm=d=>d.name||d.auto||d.ip;
+function bars(h,c){h=(h||[]).slice(-12);const e=12-h.length;return Array(e).fill('<i class="e" style="height:30%"></i>').join('')+h.map(v=>`<i class="${v?'':'z'}" style="height:${v?Math.round(Math.max(35,Math.min(100,100-v/2))):100}%"></i>`).join('')}
 function draw(){const D=S.devices||[],on=D.filter(d=>d.status==='EIN').length,off=D.filter(d=>d.status==='AUS').length;
  $('#nOn').textContent=on;$('#nOff').textContent=off;const h=new Date().getHours();
  $('#gr').textContent=h<11?'Guten Morgen':h<18?'Guten Tag':'Guten Abend';
@@ -2121,6 +2123,7 @@ function draw(){const D=S.devices||[],on=D.filter(d=>d.status==='EIN').length,of
  $('#ev').innerHTML=(S.log||[]).slice(0,7).map(r=>`<div><b class="${esc(r[3])}">${esc(r[3])}</b> ${esc(String(r[0]).slice(-8,-3)||r[0])} · ${esc(r[2]||r[1])}</div>`).join('')||'<span class="s">Noch keine Ereignisse.</span>';
  if(F){const w=(F.dev||[]).filter(x=>!x.anonym).sort((a,b)=>(b.rssi??-999)-(a.rssi??-999));$('#fk').innerHTML=w.slice(0,3).map(x=>`${esc(x.anzeige||x.name)} ${x.rssi??''}`).join('<br>')||'Keine Funde';
   if(cur==='funk')$('#fl').innerHTML='<tr><th>Name</th><th>Art</th><th>Signal</th></tr>'+w.map(x=>`<tr><td>${esc(x.anzeige||x.name)}</td><td>${x.typ==='ble'?'Bluetooth':'WLAN'}</td><td>${x.rssi??'–'} dBm</td></tr>`).join('')}
+ if(cur==='liste')$('#ld').innerHTML='<tr><th></th><th>Name</th><th>IP</th><th>Status</th><th>Seit</th><th>Antwort</th><th>Erreichbar</th><th>Verlauf</th></tr>'+[...D].sort((a,b)=>(o[a.status]??2)-(o[b.status]??2)||nm(a).localeCompare(nm(b))).map(d=>`<tr data-ip="${esc(d.ip)}"><td><span class="dot ${d.status||''}"></span></td><td><b>${esc(nm(d))}</b></td><td class="s">${esc(d.ip)}</td><td><b style="color:var(--${d.status==='EIN'?'on':'off'})">${esc(d.status||'–')}</b></td><td>${esc(d.dauer||'')}</td><td>${d.ms?d.ms+' ms':'–'}</td><td>${d.verf!=null?`<span class="pb"><i style="width:${d.verf}%"></i></span> ${d.verf} %`:'–'}</td><td><div class="bars">${bars(d.hist)}</div></td></tr>`).join('');
  if(cur==='verlauf')$('#lg').innerHTML='<tr><th>Zeit</th><th>Gerät</th><th>Ereignis</th><th>Hinweis</th></tr>'+(S.log||[]).map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[2]||r[1])}</td><td><b class="${esc(r[3])}" style="color:var(--${r[3]==='AUS'?'off':'on'})">${esc(r[3])}</b></td><td class="s">${esc(r[4])}</td></tr>`).join('');
  $('#pcs').innerHTML=PCS.length?PCS.map(p=>`${esc(p.name)} · ${esc(p.ip)}`).join('<br>'):'Noch kein PC verbunden. Im Menü „PC Steuerung“ einrichten.';
  drawNav()}
@@ -2131,12 +2134,13 @@ async function J(u,b){const r=await fetch(u,b?{method:'POST',body:JSON.stringify
 async function tick(){try{S=await J('/api/state');draw();$('#info').textContent='Verbunden mit '+location.host}catch(e){$('#gs').textContent=e===401?'Nicht angemeldet. Bitte das Programm neu starten oder den Zugangscode in den Einstellungen prüfen.':'Keine Verbindung zum Server.'}}
 async function slow(){try{F=await J('/api/funk')}catch(e){}try{spd(await J('/api/speedtest'))}catch(e){}try{PCS=(await J('/api/pcs')).pcs||[]}catch(e){}draw()}
 $('#spgo').onclick=async()=>{try{await J('/api/speedtest',{});spd({state:'laeuft'})}catch(e){}};
-$('#chips').onclick=e=>{const b=e.target.closest('[data-ip]');if(!b)return;const d=S.devices.find(x=>x.ip===b.dataset.ip);if(!d)return;
- const h=(d.hist||[]).map(v=>`<i class="${v?'':'z'}" style="height:${v?Math.max(20,Math.min(100,100-v/3)):100}%"></i>`).join('');
+function openDev(ip){const d=S.devices.find(x=>x.ip===ip);if(!d)return;
+ const h=bars(d.hist);
  $('#box').innerHTML=`<div style="display:flex;align-items:center;gap:8px"><span class="dot ${d.status||''}"></span><b style="font-size:15px;flex:1">${esc(nm(d))}</b><button class="btn g" id="x">Schließen</button></div><p class="s">${esc(d.ip)} · ${d.status==='EIN'?'online':'offline'}${d.dauer?' seit '+esc(d.dauer):''}${d.ms?' · '+d.ms+' ms':''}${d.verf!=null?' · '+d.verf+' % erreichbar':''}</p><div class="hist" aria-label="Verlauf">${h}</div><label class="s" for="rn">Name</label><input id="rn" value="${esc(d.name)}" placeholder="${esc(d.auto||d.ip)}"><div style="display:flex;gap:6px;margin-top:10px"><button class="btn" id="sv">Speichern</button>${d.blink?'<button class="btn g" id="ak">Blinken beenden</button>':''}</div>`;
  $('#dlg').classList.add('on');$('#x').onclick=()=>$('#dlg').classList.remove('on');
  $('#sv').onclick=async()=>{await J('/api/rename',{ip:d.ip,name:$('#rn').value});$('#dlg').classList.remove('on');tick()};
  if($('#ak'))$('#ak').onclick=async()=>{await J('/api/ack',{ip:d.ip});$('#dlg').classList.remove('on');tick()}};
+$('#chips').onclick=e=>{const b=e.target.closest('[data-ip]');if(b)openDev(b.dataset.ip)};document.addEventListener('click',e=>{const r=e.target.closest('tr[data-ip]');if(r)openDev(r.dataset.ip)});$('#erw').onclick=()=>go('liste');
 $('#dlg').onclick=e=>{if(e.target.id==='dlg')$('#dlg').classList.remove('on')};
 document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#dlg').classList.remove('on')});
 theme(ls.get('ipm_theme')||'warm');dicht(ls.get('ipm_dicht')!=='0');drawNav();go('home');tick();slow();setInterval(tick,4000);setInterval(slow,15000);
