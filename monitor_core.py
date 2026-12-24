@@ -1667,7 +1667,7 @@ def pcs_call(pid, pfad, body=None, timeout=6):
         return {"fehler": "PC nicht gefunden"}
     if pfad not in PCS_PFADE:
         return {"fehler": "Nicht erlaubt"}
-    req = urllib.request.Request("http://%s:%d%s" % (pc["ip"], int(pc.get("port", 8767)), pfad),
+    req = urllib.request.Request("http://%s:%d%s" % (pc["ip"], (8770 if int(pc.get("port", 8770)) == 8767 else int(pc.get("port", 8770))), pfad),
                                  data=json.dumps(body).encode("utf-8") if body is not None else None,
                                  headers={"X-Token": pc.get("code", ""), "Content-Type": "application/json"},
                                  method="POST" if body is not None else "GET")
@@ -1687,7 +1687,8 @@ def pcs_action(b):
     akt = str(b.get("aktion", ""))
     if akt == "add":
         ip = str(ipaddress.IPv4Address(str(b.get("ip", "")).strip()))
-        port = int(b.get("port") or 8767)
+        port = int(b.get("port") or 8770)
+        port = 8770 if port == 8767 else port
         code = str(b.get("code", "")).strip()
         if not code:
             raise RuntimeError("Bitte den Zugangscode eintragen (am PC: Startmenü → „PC Steuerung Zugangscode“)")
@@ -1719,7 +1720,7 @@ def pcs_suchen():
 
     def probe(ip):
         try:
-            j = json.loads(urllib.request.urlopen("http://%s:8767/api/ping" % ip, timeout=1.5).read().decode("utf-8"))
+            j = json.loads(urllib.request.urlopen("http://%s:8770/api/ping" % ip, timeout=1.5).read().decode("utf-8"))
             return {"ip": ip, "name": str(j.get("name", ""))[:40]} if j.get("pc_steuerung") else None
         except Exception:
             return None
@@ -1730,7 +1731,7 @@ def pcs_suchen():
 def pcs_koppeln(ip, name=""):
     """Fragt am PC nach (Ja/Nein-Fenster). Bei Ja kommt der Zugangscode zurueck und wird gespeichert."""
     ip = str(ipaddress.IPv4Address(str(ip).strip()))
-    req = urllib.request.Request("http://%s:8767/api/koppeln" % ip, data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+    req = urllib.request.Request("http://%s:8770/api/koppeln" % ip, data=b"{}", method="POST", headers={"Content-Type": "application/json"})
     try:
         j = json.loads(urllib.request.urlopen(req, timeout=75).read().decode("utf-8"))
     except urllib.error.HTTPError as e:
@@ -1742,7 +1743,7 @@ def pcs_koppeln(ip, name=""):
         raise RuntimeError("PC antwortet nicht")
     with LOCK:
         pcs = [p for p in cfg.get("pcs_ctl", []) if p["ip"] != ip]
-        pcs.append({"id": secrets.token_hex(4), "name": (name or j.get("name") or "PC")[:40], "ip": ip, "port": int(j.get("port", 8767)), "code": j["token"]})
+        pcs.append({"id": secrets.token_hex(4), "name": (name or j.get("name") or "PC")[:40], "ip": ip, "port": int(j.get("port", 8770)), "code": j["token"]})
         cfg["pcs_ctl"] = pcs[-10:]
         save_cfg()
 
@@ -1782,7 +1783,7 @@ button.w{background:#E8EEFB;color:#14213D}button.r{background:#E5484D}button.on{
 <a class="zur" href="/m">‹ Zurück</a><h1>PC Steuerung</h1><div id="msg" role="status"></div><div class="chips" id="chips"></div>
 <div id="gef"></div><div id="main"></div>
 <div class="c"><h2>PC hinzufügen</h2><div class="s" style="margin-bottom:8px">Auf dem PC im Startmenü „PC Steuerung Zugangscode“ öffnen. Dort stehen IP-Adresse und Code.</div>
-<input id="nm" placeholder="Name, z. B. Haupt-PC"><input id="ip" placeholder="IP-Adresse des PCs"><input id="pt" placeholder="Anschluss (Port), meist 8767" value="8767"><input id="cd" placeholder="Zugangscode" autocomplete="off"><button id="add">Speichern</button></div>
+<input id="nm" placeholder="Name, z. B. Haupt-PC"><input id="ip" placeholder="IP-Adresse des PCs"><input id="pt" placeholder="Anschluss (Port), meist 8770" value="8770"><input id="cd" placeholder="Zugangscode" autocomplete="off"><button id="add">Speichern</button></div>
 </main><script>
 const $=s=>document.querySelector(s),esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let PCS=[],SEL=localStorage.getItem('pcsel')||'',ST=null,TM=null,BUSY=false,EDIT=false;

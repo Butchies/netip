@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import psutil
 
 VERSION = "2.0"
-PORT = 8767
+PORT = 8770          # nicht 8767: den nutzt IP Monitor selbst (Einzel-Instanz-Pruefung)
 NT = os.name == "nt"
 DATA = os.path.join(os.environ.get("ProgramData", os.path.expanduser("~")), "PC-Steuerung") if NT \
     else os.path.join(os.path.expanduser("~"), ".pc-steuerung")
@@ -77,6 +77,8 @@ def load_cfg():
             out[k].update(v)
         else:
             out[k] = v
+    if int(out.get("port", PORT)) == 8767:
+        out["port"] = PORT          # alte Einstellung: 8767 kollidiert mit IP Monitor
     if not out["token"]:
         out["token"] = secrets.token_urlsafe(9)
     if not out["name"]:

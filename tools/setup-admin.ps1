@@ -19,7 +19,7 @@ if ($Pcs -eq 1) {
   # PC Steuerung: Firewall nur fuer das eigene Heimnetz, Start bei der Anmeldung mit Administrator-Rechten
   L 'PC Steuerung wird eingerichtet'
   Remove-NetFirewallRule -DisplayName 'PC Steuerung' -ErrorAction SilentlyContinue
-  New-NetFirewallRule -DisplayName 'PC Steuerung' -Direction Inbound -Protocol TCP -LocalPort 8767 -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
+  New-NetFirewallRule -DisplayName 'PC Steuerung' -Direction Inbound -Protocol TCP -LocalPort 8770 -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
   $exe = Join-Path $Ordner 'PC-Steuerung.exe'
   $aktion = New-ScheduledTaskAction -Execute $exe -Argument '--still'
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $Benutzer
