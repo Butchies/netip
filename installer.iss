@@ -91,6 +91,11 @@ begin
   if WizardIsTaskSelected('vdd') and WingetVorhanden() then V := 1;
   if WizardIsComponentSelected('pcsteuerung') then P := 1;
   if (V = 0) and (P = 0) then Exit;
+  if V = 1 then begin
+    // winget laesst sich nur als normaler Benutzer ausfuehren (nicht als Administrator); der Treiber fragt selbst nach Windows-Bestaetigung
+    WizardForm.StatusLabel.Caption := 'Virtueller Bildschirm wird installiert (bitte Windows-Abfrage bestätigen) ...';
+    ExecAsOriginalUser(ExpandConstant('{cmd}'), '/C winget install --id=VirtualDrivers.Virtual-Display-Driver -e --silent --accept-package-agreements --accept-source-agreements > "%TEMP%\ipmonitor-vdd.log" 2>&1', '', SW_HIDE, ewWaitUntilTerminated, R);
+  end;
   WizardForm.StatusLabel.Caption := 'Einrichtung mit Administrator-Rechten (bitte Windows-Abfrage bestätigen) ...';
   ShellExec('runas', ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup-admin.ps1') + '" -Ordner "' + ExpandConstant('{app}') + '" -Vdd ' + IntToStr(V) + ' -Monitore ' + IntToStr(M) + ' -Pcs ' + IntToStr(P) + ' -Benutzer "' + GetUserNameString() + '"',

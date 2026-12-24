@@ -6,9 +6,8 @@ function L($t) { Add-Content $log ((Get-Date -f 'dd.MM.yyyy HH:mm:ss') + '  ' + 
 
 if ($Vdd -eq 1) {
   # virtueller Bildschirm + Automatik (einmal pro Neustart)
-  L 'Virtual Display Driver wird installiert'
-  winget install --id=VirtualDrivers.Virtual-Display-Driver -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | ForEach-Object { L $_ }
-  Start-Sleep -Seconds 5
+  L 'Virtual Display Driver: Installation erfolgte vorher durch den Installer (winget als Benutzer)'
+  Start-Sleep -Seconds 3
   Set-Content (Join-Path $Ordner 'vdd-anzahl.txt') $Monitore
   & (Join-Path $Ordner 'vdd-monitore.ps1') -Anzahl $Monitore -Neustart
   $skript = Join-Path $Ordner 'monitor-auto.ps1'
