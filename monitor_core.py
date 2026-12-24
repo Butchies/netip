@@ -1587,13 +1587,58 @@ def wol_send(mac, ip=""):
         raise RuntimeError("Aufweckpaket konnte nicht gesendet werden")
 
 
+WOL_SEEN = {}       # mac -> Zeitpunkt, an dem der PC zuletzt erreichbar war
+WOL_PORTS = (8770, 445, 135, 139, 3389, 5985, 80)
+
+
+def erreichbar(ip):
+    """(ms, Methode) - Ping, sonst offene Windows-Ports (Windows sperrt Ping oft per Firewall)."""
+    m = quick_ping(ip)
+    if m is not None:
+        return m, "Ping"
+
+    def tcp(port):
+        t0 = time.time()
+        try:
+            with socket.create_connection((ip, port), 0.7):
+                return port, (time.time() - t0) * 1000
+        except ConnectionRefusedError:
+            return port, (time.time() - t0) * 1000     # Rechner antwortet (Port zu) = er laeuft
+        except OSError:
+            return None
+    with cf.ThreadPoolExecutor(len(WOL_PORTS)) as ex:
+        for r in ex.map(tcp, WOL_PORTS):
+            if r:
+                return round(r[1], 1), "Port %d" % r[0]
+    return None, ""
+
+
 def wol_list():
     with LOCK:
         pcs = [dict(p) for p in cfg.get("wol", [])]
+        ctl = [dict(p) for p in cfg.get("pcs_ctl", [])]
+        stat = {d["ip"]: dict(state.get(d["ip"], {})) for d in cfg["devices"]}
     with cf.ThreadPoolExecutor(8) as ex:
-        ms = list(ex.map(lambda p: quick_ping(p["ip"]) if p.get("ip") else None, pcs))
-    for p, m in zip(pcs, ms):
-        p["status"] = ("EIN" if m is not None else "AUS") if p.get("ip") else ""
+        rs = list(ex.map(lambda p: erreichbar(p["ip"]) if p.get("ip") else (None, ""), pcs))
+        steu = list(ex.map(lambda p: next((pcs_call(c["id"], "/api/status", timeout=2) for c in ctl if c["ip"] == p.get("ip")), None) if p.get("ip") else None, pcs))
+    now = time.time()
+    for p, (m, how), st in zip(pcs, rs, steu):
+        if not p.get("ip"):
+            p["status"] = ""
+            continue
+        p["status"] = "EIN" if m is not None else "AUS"
+        p["ms"], p["wie"] = m, how
+        if m is not None:
+            WOL_SEEN[p["mac"]] = now
+        z = WOL_SEEN.get(p["mac"])
+        p["zuletzt"] = fmt(z) if z else ""
+        s = stat.get(p["ip"]) or {}
+        if s.get("since"):
+            p["dauer"] = dur_txt(now - s["since"])
+            p["dauer_status"] = s.get("status")
+        if st and not st.get("fehler") and st.get("cpu"):
+            p["pc"] = {"cpu": st["cpu"].get("last"), "temp": st["cpu"].get("temp"), "ram": st.get("ram", {}).get("prozent"),
+                       "gpu": (st.get("gpu") or {}).get("temp")}
     return pcs
 
 
@@ -1748,9 +1793,35 @@ def pcs_koppeln(ip, name=""):
         save_cfg()
 
 
+PCS_AUTO = {}       # ip -> Zeitpunkt des letzten Kopplungsversuchs
+
+
+def pcs_auto():
+    """Gefundene PCs mit PC Steuerung automatisch koppeln (neue PC-Steuerung-Version fragt im Heimnetz nicht mehr nach)."""
+    try:
+        for f in pcs_suchen():
+            if time.time() - PCS_AUTO.get(f["ip"], 0) < 600:
+                continue
+            PCS_AUTO[f["ip"]] = time.time()
+            try:
+                pcs_koppeln(f["ip"], f["name"])
+                add_log(f["ip"], f["name"], "PC Steuerung", "automatisch verbunden")
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def pcs_loop():
     """Fragt alle 30 s die PCs ab und meldet neue Warnungen (Ueberhitzung, volle Platte, Luefter steht) per Push."""
-    while not STOP.wait(30):
+    n = 0
+    STOP.wait(8)
+    while not STOP.is_set():
+        if n % 2 == 0:
+            pcs_auto()
+        n += 1
+        if STOP.wait(30):
+            break
         with LOCK:
             pcs = [dict(p) for p in cfg.get("pcs_ctl", [])]
         for p in pcs:
@@ -1850,7 +1921,7 @@ a.zur{color:#2F6BFF;font-weight:700;text-decoration:none}input{width:100%;min-he
 button{min-height:46px;border:0;border-radius:14px;padding:0 16px;font-size:15px;font-weight:700;background:#2F6BFF;color:#fff}
 button.w{background:#E8EEFB;color:#14213D}.pc{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.pc div{flex:1;min-width:150px}
 .s{font-size:13px;color:#51607E}pre{background:#14213D;color:#fff;border-radius:12px;padding:12px;font-size:13px;white-space:pre-wrap;word-break:break-all}
-#msg{font-weight:700;min-height:22px;margin-bottom:8px}li{margin-bottom:6px}</style></head><body><main>
+#msg{font-weight:700;min-height:22px;margin-bottom:8px}li{margin-bottom:6px}.top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}.top b{font-size:17px}.bd{font-weight:800;font-size:13px;border-radius:999px;padding:4px 12px}.bd.ok{background:#DDF5E7;color:#1E9E5C}.bd.no{background:#FDE4E7;color:#e5384a}.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:14px;margin-bottom:10px}.kv span{color:#51607E}.btns{display:flex;gap:8px}.btns button{flex:1}</style></head><body><main>
 <a class="zur" href="/m">‹ Zurück</a><h1>PC aufwecken</h1><div id="msg" role="status"></div><div id="list"></div>
 <div class="c"><h2>Im Netz gefunden</h2><div class="s" style="margin-bottom:8px">Der Server sucht selbst. Ausgeschaltete Geräte stehen oben, wahrscheinliche PCs sind markiert. Wähle deinen PC aus, dann speichert die App Name, MAC und IP selbst.</div><div id="found"></div><button class="w" id="rescan" style="margin-top:8px">Netz jetzt neu suchen</button></div>
 <div class="c"><h2>PC hinzufügen</h2><input id="nm" placeholder="Name, z. B. Haupt-PC"><input id="mac" placeholder="MAC-Adresse, z. B. AA:BB:CC:DD:EE:FF">
@@ -1865,7 +1936,9 @@ powercfg /a</pre><div class="s"><b>Enabled</b> = an, <b>Disabled</b> = vorhanden
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){try{const r=await fetch('/api/wol'),j=await r.json();if(!r.ok||!j.pcs)throw 0;
  $('#found').innerHTML=(j.gefunden||[]).map(g=>`<div class="pc" style="padding:8px 0;border-top:1px solid #EEF2FA"><div><b>${esc(g.name)}</b>${g.pc?' <span class="s">· wahrscheinlich PC</span>':''} · ${g.online?'<span style="color:#1E9E5C">EIN</span>':'<span style="color:#e5384a">AUS</span>'}<div class="s">${esc(g.mac)} ${esc(g.ip)}</div></div><button data-g="1" data-n="${esc(g.name)}" data-m="${esc(g.mac)}" data-i="${esc(g.ip)}">Als PC speichern</button></div>`).join('')||'<div class="s">Noch nichts gefunden. Tippe auf „Netz jetzt neu suchen“.</div>';
- $('#list').innerHTML=j.pcs.map(p=>`<div class="c pc"><div><b>${esc(p.name)}</b>${p.status?' · '+(p.status==='EIN'?'<span style="color:#1E9E5C">EIN</span>':'<span style="color:#e5384a">AUS</span>'):''}<div class="s">${esc(p.mac)} ${esc(p.ip)}</div></div><button data-a="wake" data-m="${esc(p.mac)}">Aufwecken</button><button class="w" data-a="del" data-m="${esc(p.mac)}">Löschen</button></div>`).join('')||'<div class="c s">Noch kein PC eingetragen.</div>'}catch(e){$('#msg').textContent='Server nicht erreichbar oder noch nicht aktualisiert.'}}
+ $('#list').innerHTML=j.pcs.map((p,n)=>{const dup=j.pcs.filter(x=>x.name===p.name).length>1,ein=p.status==='EIN',pc=p.pc;
+ const rows=[['MAC',p.mac],['IP',p.ip||'–'],p.status?['Erreichbar über',ein?(p.wie||'–')+(p.ms!=null?' · '+p.ms+' ms':''):'nicht erreichbar']:null,p.dauer?[p.dauer_status==='EIN'?'An seit':'Aus seit',p.dauer]:null,p.zuletzt?['Zuletzt erreichbar',p.zuletzt]:null,pc?['CPU',(pc.cpu!=null?pc.cpu+' %':'–')+(pc.temp!=null?' · '+pc.temp+' °C':'')]:null,pc&&pc.ram!=null?['Arbeitsspeicher',pc.ram+' %']:null,pc&&pc.gpu!=null?['Grafik',pc.gpu+' °C']:null].filter(Boolean);
+ return `<div class="c"><div class="top"><div><b>${esc(p.name)}</b>${dup?' <span class="s">(Adapter '+(j.pcs.filter(x=>x.name===p.name).indexOf(p)+1)+')</span>':''}</div>${p.status?'<span class="bd '+(ein?'ok':'no')+'">'+(ein?'EIN':'AUS')+'</span>':''}</div><div class="kv">${rows.map(r=>'<span>'+esc(r[0])+'</span><b>'+esc(r[1])+'</b>').join('')}</div><div class="btns"><button data-a="wake" data-m="${esc(p.mac)}">Aufwecken</button><button class="w" data-a="del" data-m="${esc(p.mac)}">Löschen</button></div></div>`}).join('')||'<div class="c s">Noch kein PC eingetragen.</div>'}catch(e){$('#msg').textContent='Server nicht erreichbar oder noch nicht aktualisiert.'}}
 async function act(b){try{const r=await fetch('/api/wol',{method:'POST',body:JSON.stringify(b)}),j=await r.json();if(!r.ok||j.fehler)throw j.fehler||'Fehlgeschlagen';
  $('#msg').textContent=b.aktion==='wake'?'Aufweckpaket gesendet. Das Aufwachen kann bis zu einer Minute dauern.':'Gespeichert';load();return true}catch(e){$('#msg').textContent=e}}
 $('#found').onclick=e=>{const b=e.target.closest('[data-g]');if(b)act({aktion:'add',name:b.dataset.n,mac:b.dataset.m,ip:b.dataset.i})};

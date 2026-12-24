@@ -6,6 +6,7 @@ Luefterkurven, Fernbefehle (Herunterfahren, Neustart, Ruhezustand, Sperren, Bild
 Programme starten/beenden) und Warnungen. Bedient wird sie ueber IP Monitor (Seite "PC Steuerung")."""
 import atexit
 import hmac
+import ipaddress
 import json
 import os
 import platform
@@ -47,6 +48,7 @@ DEFAULT = {
     "token": "",
     "port": PORT,
     "name": "",
+    "auto_koppeln": True,     # Kopplung aus dem Heimnetz ohne Rueckfrage am PC (in der Datei auf false stellen = mit Rueckfrage)
     "programme": [],          # [{"name": "...", "pfad": "C:\\...\\x.exe", "args": ""}]  nur lokal in der Datei pflegen
     "schwellen": {"cpu_temp": 85, "gpu_temp": 85, "platte_frei_prozent": 8, "ram_prozent": 95, "notfall_temp": 92},
     "luefter": {},            # steuer-id -> {"modus": "auto|fest|kurve", "fest": 50, "quelle": "cpu|gpu|max", "kurve": [[40,30],[60,50],[80,100]]}
@@ -642,6 +644,13 @@ def frage_erlauben(ip):
 
 
 def koppeln(ip):
+    try:
+        heim = ipaddress.ip_address(ip).is_private
+    except ValueError:
+        heim = False
+    if cfg.get("auto_koppeln", True) and heim:
+        plog("Automatisch gekoppelt mit " + ip)
+        return {"token": cfg["token"], "name": cfg["name"], "port": cfg["port"]}
     if PAIR["busy"] or time.time() - PAIR["t"] < 10:
         raise RuntimeError("Gerade beschäftigt, bitte in 10 Sekunden noch einmal")
     PAIR["busy"] = True
