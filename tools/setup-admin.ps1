@@ -8,6 +8,8 @@ if ($Vdd -eq 1) {
   # virtueller Bildschirm + Automatik (einmal pro Neustart)
   L 'Virtual Display Driver wird installiert'
   winget install --id=VirtualDrivers.Virtual-Display-Driver -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | ForEach-Object { L $_ }
+  Start-Sleep -Seconds 5
+  & (Join-Path $Ordner 'vdd-monitore.ps1') -Anzahl 2
   $skript = Join-Path $Ordner 'monitor-auto.ps1'
   $aktion = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $skript + '"')
   $rechte = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest

@@ -42,6 +42,7 @@ Name: "vdd"; Description: "Virtuellen Bildschirm installieren (für einen PC ohn
 
 [Files]
 Source: "tools\monitor-auto.ps1"; DestDir: "{app}"; Flags: ignoreversion; Tasks: vdd
+Source: "tools\vdd-monitore.ps1"; DestDir: "{app}"; Flags: ignoreversion; Tasks: vdd
 Source: "tools\setup-admin.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\PC-Steuerung.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: pcsteuerung
 Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: ipmonitor

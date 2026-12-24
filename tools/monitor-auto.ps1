@@ -6,6 +6,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 # Einmal pro Windows-Start: kurz warten, bis Windows die Monitore erkannt hat
 Start-Sleep -Seconds 40
 $log = Join-Path $env:ProgramData 'IP-Monitor-Bildschirm.log'
+& (Join-Path $PSScriptRoot 'vdd-monitore.ps1') -Anzahl 2      # immer 2 virtuelle Bildschirme
 
 function Ist-Virtuell($d) {
   $t = ($d.InstanceId + ' ' + $d.FriendlyName + ' ' + $d.HardwareID) -join ' '
