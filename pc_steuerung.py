@@ -546,9 +546,10 @@ def lokale_seite():
 const TOK=(new URLSearchParams(location.search).get('t'))||sessionStorage.getItem('pct')||'';sessionStorage.setItem('pct',TOK);
 async function api(path,body){try{const r=await fetch(path,{method:body===undefined||body===null?'GET':'POST',headers:{'X-Token':TOK},body:body===undefined||body===null?undefined:JSON.stringify(body)});return await r.json()}catch(e){return{fehler:'Keine Verbindung zum Programm'}}}
 async function loadPcs(){PCS=[{id:'local',name:''}];SEL='local';$('#chips').innerHTML='';poll()}
-document.querySelector('a.zur').style.display='none';document.querySelector('#add').closest('.c').style.display='none';document.title='PC Steuerung';
+document.querySelector('a.zur').style.display='none';$('#main').insertAdjacentHTML('beforebegin','<div class="c"><h2>Für IP Monitor (Handy/Server)</h2><div class="s">Dort unter „PC Steuerung → PC hinzufügen“ eintragen:</div><div class="row"><span>IP-Adresse</span><b>__IP__</b></div><div class="row"><span>Anschluss (Port)</span><b>__PORT__</b></div><div class="row"><span>Zugangscode</span><b>'+TOK+'</b></div></div>');document.querySelector('#add').closest('.c').style.display='none';document.title='PC Steuerung';
 loadPcs();
 """
+    ueber = ueber.replace("__IP__", lokale_ip()).replace("__PORT__", str(cfg["port"]))
     i = h.rindex("loadPcs();")
     return h[:i] + ueber + h[i + len("loadPcs();"):]
 
@@ -638,8 +639,21 @@ def meldung(text, titel="PC Steuerung"):
 
 
 def oeffnen():
+    """Oeffnet die Steuerung in einem eigenen Programmfenster (ohne Browser-Leiste, Edge/Chrome im App-Modus)."""
+    url = "http://127.0.0.1:%d/?t=%s" % (int(cfg["port"]), cfg["token"])
+    pf = [os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", ""), os.environ.get("LocalAppData", "")]
+    for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+        for b in pf:
+            exe = os.path.join(b, rel) if b else ""
+            if exe and os.path.exists(exe):
+                try:
+                    subprocess.Popen([exe, "--app=" + url, "--window-size=520,900", "--user-data-dir=" + os.path.join(DATA, "fenster")],
+                                     creationflags=0x08000000 if NT else 0)
+                    return
+                except Exception:
+                    pass
     import webbrowser
-    webbrowser.open("http://127.0.0.1:%d/?t=%s" % (int(cfg["port"]), cfg["token"]))
+    webbrowser.open(url)
 
 
 def code_zeigen():
@@ -706,9 +720,13 @@ def main():
     try:
         srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), H)
     except OSError:
-        return          # laeuft schon
+        if "--still" not in sys.argv:
+            oeffnen()   # laeuft schon: Programmfenster oeffnen
+        return
     lhm_start()
     threading.Thread(target=mess_schleife, daemon=True).start()
+    if "--still" not in sys.argv and "--test" not in sys.argv:
+        threading.Timer(2.5, oeffnen).start()      # von Hand gestartet: Fenster gleich zeigen
     if "--test" in sys.argv:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         time.sleep(6)

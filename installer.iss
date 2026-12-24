@@ -33,10 +33,10 @@ Name: "custom"; Description: "Auswahl selbst treffen"; Flags: iscustom
 
 [Components]
 Name: "ipmonitor"; Description: "IP Monitor (Geräte im Netz überwachen)"; Types: full custom compact; Flags: fixed
-Name: "pcsteuerung"; Description: "PC Steuerung (Temperaturen, Lüfter, Fernbefehle, Warnungen) – läuft unsichtbar im Hintergrund"; Types: full custom
+Name: "pcsteuerung"; Description: "PC Steuerung (Temperaturen, Lüfter, Fernbefehle, Warnungen) – eigenes Programm mit Fenster und Symbol bei der Uhr"; Types: full custom
 
 [Tasks]
-Name: "desktopicon"; Description: "Verknüpfung auf dem Desktop erstellen"; Flags: unchecked
+Name: "desktopicon"; Description: "Verknüpfungen auf dem Desktop erstellen (IP Monitor und PC Steuerung)"; Flags: unchecked
 Name: "autostart"; Description: "IP Monitor mit Windows starten (Überwachung läuft im Hintergrund)"; Flags: unchecked
 Name: "vdd"; Description: "Virtuellen Bildschirm installieren (für einen PC ohne Monitor, richtige Auflösung). Lädt den Treiber 'Virtual Display Driver' per winget. Eine Automatik nimmt den echten Monitor, sobald einer da ist. Braucht Internet und eine Admin-Bestätigung"; GroupDescription: "Optional:"; Flags: unchecked
 
@@ -49,15 +49,16 @@ Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion; Component
 [Icons]
 Name: "{autoprograms}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"
 Name: "{autoprograms}\IP Monitor Mini"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--mini"
-Name: "{autoprograms}\PC Steuerung öffnen"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--oeffnen"; Components: pcsteuerung
+Name: "{autoprograms}\PC Steuerung"; Filename: "{app}\PC-Steuerung.exe"; Components: pcsteuerung
 Name: "{autoprograms}\PC Steuerung Zugangscode"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--code"; Components: pcsteuerung
 Name: "{autoprograms}\PC Steuerung Einstellungen (Programme, Datei)"; Filename: "{app}\PC-Steuerung.exe"; Parameters: "--config"; Components: pcsteuerung
 Name: "{autoprograms}\IP Monitor deinstallieren"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Tasks: desktopicon
+Name: "{autodesktop}\PC Steuerung"; Filename: "{app}\PC-Steuerung.exe"; Tasks: desktopicon; Components: pcsteuerung
 Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--tray"; Tasks: autostart
 
 [Run]
-Filename: "{app}\PC-Steuerung.exe"; Parameters: "--code"; Description: "Zugangscode der PC Steuerung jetzt anzeigen (für IP Monitor)"; Flags: nowait postinstall skipifsilent; Components: pcsteuerung
+Filename: "{app}\PC-Steuerung.exe"; Description: "Eigenes Programmfenster der PC Steuerung jetzt öffnen"; Flags: nowait postinstall skipifsilent; Components: pcsteuerung
 Filename: "{app}\IP-Monitor.exe"; Description: "IP Monitor jetzt starten"; Flags: nowait postinstall skipifsilent
 
 [Code]

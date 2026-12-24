@@ -21,7 +21,7 @@ if ($Pcs -eq 1) {
   Remove-NetFirewallRule -DisplayName 'PC Steuerung' -ErrorAction SilentlyContinue
   New-NetFirewallRule -DisplayName 'PC Steuerung' -Direction Inbound -Protocol TCP -LocalPort 8767 -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
   $exe = Join-Path $Ordner 'PC-Steuerung.exe'
-  $aktion = New-ScheduledTaskAction -Execute $exe
+  $aktion = New-ScheduledTaskAction -Execute $exe -Argument '--still'
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $Benutzer
   $rechte = New-ScheduledTaskPrincipal -UserId $Benutzer -LogonType Interactive -RunLevel Highest
   $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
