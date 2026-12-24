@@ -28,6 +28,7 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Verknüpfung auf dem Desktop erstellen"; Flags: unchecked
 Name: "autostart"; Description: "IP Monitor mit Windows starten (Überwachung läuft im Hintergrund)"; Flags: unchecked
+Name: "vdd"; Description: "Virtuellen Bildschirm installieren (für einen PC ohne Monitor, richtige Auflösung). Lädt den Treiber 'Virtual Display Driver' per winget, braucht Internet und eine Admin-Bestätigung"; GroupDescription: "Optional:"; Flags: unchecked
 
 [Files]
 Source: "dist\IP-Monitor.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -40,9 +41,15 @@ Name: "{autodesktop}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Tasks: deskt
 Name: "{userstartup}\IP Monitor"; Filename: "{app}\IP-Monitor.exe"; Parameters: "--tray"; Tasks: autostart
 
 [Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Start-Process -FilePath winget -ArgumentList 'install --id=VirtualDrivers.Virtual-Display-Driver -e --silent --accept-package-agreements --accept-source-agreements' -Verb RunAs -Wait"""; StatusMsg: "Virtueller Bildschirm wird installiert (Admin-Bestätigung beachten) ..."; Tasks: vdd; Check: WingetVorhanden; Flags: runhidden waituntilterminated
 Filename: "{app}\IP-Monitor.exe"; Description: "IP Monitor jetzt starten"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function WingetVorhanden(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{localappdata}\Microsoft\WindowsApps\winget.exe')) or FileExists(ExpandConstant('{sys}\winget.exe'));
+end;
+
 procedure BeendeProgramm();
 var R: Integer;
 begin
@@ -59,6 +66,8 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then BeendeProgramm();
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('vdd') and (not WingetVorhanden()) then
+    MsgBox('Der virtuelle Bildschirm konnte nicht installiert werden: "winget" fehlt auf diesem PC (App-Installer aus dem Microsoft Store). Du kannst den Treiber später selbst installieren: winget install --id=VirtualDrivers.Virtual-Display-Driver -e', mbInformation, MB_OK);
 end;
 
 function InitializeUninstall(): Boolean;
